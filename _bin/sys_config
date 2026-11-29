@@ -814,19 +814,9 @@ cat >$H_FILE <<-EOF
 	#define USE_LIBC_START_MAIN         $USE_LIBC_START_MAIN
 EOF
 
-case $HAS_LD_AUDIT in
-	0) HAS_LD_AUDIT_PY=False ;;
-	1) HAS_LD_AUDIT_PY=True  ;;
-esac
-case $HAS_EBPF in
-	0) HAS_EBPF_PY=False ;;
-	1) HAS_EBPF_PY=True  ;;
-esac
 >$PY_FILE
-true               && echo "has_ebpf            = $HAS_EBPF_PY"     >>$PY_FILE
-true               && echo "has_ld_audit        = $HAS_LD_AUDIT_PY" >>$PY_FILE
-true               && echo "python              = '$PYTHON'"        >>$PY_FILE
-[ "$PYTHON2"     ] && echo "python2             = '$PYTHON2'"       >>$PY_FILE
-[ "$PY_LIB_DIR"  ] && echo "py_ld_library_path  = '$PY_LIB_DIR'"    >>$PY_FILE
-[ "$PY2_LIB_DIR" ] && echo "py2_ld_library_path = '$PY2_LIB_DIR'"   >>$PY_FILE
-true               && echo "std_path            = '$STD_PATH'"      >>$PY_FILE
+true               && echo "python              = '$PYTHON'"      >>$PY_FILE
+[ "$PYTHON2"     ] && echo "python2             = '$PYTHON2'"     >>$PY_FILE
+[ "$PY_LIB_DIR"  ] && echo "py_ld_library_path  = '$PY_LIB_DIR'"  >>$PY_FILE
+[ "$PY2_LIB_DIR" ] && echo "py2_ld_library_path = '$PY2_LIB_DIR'" >>$PY_FILE
+true               && echo "std_path            = '$STD_PATH'"    >>$PY_FILE

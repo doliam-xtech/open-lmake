@@ -207,25 +207,30 @@ typedef enum {
 
 typedef enum {
 	EBPF_ROOT_ID_UNKNOWN                    // not reported
-,	EBPF_ROOT_ID_SUPER                      // .
 ,	EBPF_ROOT_ID_EXTERN                     // .
-,	EBPF_ROOT_ID_PROC                       // not reported, but warn about possible use of /proc/self and /proc/thread-self
+,	EBPF_ROOT_ID_SUPER                      // .
 ,	EBPF_ROOT_ID_ABS
 ,	EBPF_ROOT_ID_REPO
-,	EBPF_ROOT_ID_SRC_DIR                    // >=EBPF_ROOT_ID_SRC_DIR means this represents a source dir
+,	EBPF_ROOT_ID_SRC_DIR                    // >=EBPF_ROOT_ID_SRC_DIR means this represents a source dir or a view
 	// aliases
-,	EBPF_ROOT_ID_REPORT = EBPF_ROOT_ID_ABS  // >=EBPF_ROOT_ID_REPORT means file must be reported
-,	EBPF_ROOT_ID_PLAIN  = EBPF_ROOT_ID_REPO // >=EBPF_ROOT_ID_PLAIN means repo root or a src dir
+,	EBPF_ROOT_ID_NONE   = EBPF_ROOT_ID_ABS  // only used as a marker in Task::last_lnk_root_id
+,	EBPF_ROOT_ID_REPORT = EBPF_ROOT_ID_ABS  // <EBPF_ROOT_ID_REPORT means access is only reported for 2-file accesses (to manage dir rename in userland)
+,	EBPF_ROOT_ID_PLAIN  = EBPF_ROOT_ID_REPO // >=EBPF_ROOT_ID_PLAIN means repo or a src dir or a view
 } EbpfRootIdSpecial ;
+typedef struct {
+	EbpfRootId root_id    ;
+	bool       is_overlay ;                 // stop in case of access requiring file probe to list lowers
+	bool       has_sub    ;                 // if true<= there is a sub-root
+} EbpfRootInfo ;
 
 typedef struct {
-	uint64_t  mrkr       ;                   // ensure job_exec speaks to the right filter
-	EbpfJobId job_id     ;
-	bool      readdir_ok ;
+	uint64_t   mrkr           ;              // ensure job_exec speaks to the right filter
+	EbpfJobId  job_id         ;
+	bool       readdir_ok     ;
 } EbpfMagicReqRegister ;
 typedef struct {
-	EbpfRootId root_id ;
-	int        fd      ;
+	int          fd        ;
+	EbpfRootInfo root_info ;
 } EbpfMagicReqRoot ;
 typedef struct {
 	uint64_t magic ;                         // must contain EBPF_MAGIC_VAL for this request to be recognized
@@ -279,7 +284,7 @@ typedef enum {
 } EbpfFileKind ;
 
 typedef enum {
-	EBPF_F_STOPPED = 1<<0                                                                // thread was stopped and must be continued by userland after analysis
+	EBPF_F_STOP = 1<<0                                                                   // thread was stopped and must be continued by userland after analysis
 	// only for accesses
 ,	EBPF_F_CANON     = 1<<1                                                              // file is canonic
 ,	EBPF_F_DEP_LNK   = 1<<2                                                              // access dep as readlink
@@ -288,10 +293,9 @@ typedef enum {
 ,	EBPF_F_NO_FOLLOW = 1<<5                                                              // only for EBPF_FILE_UNKNOWN, trailing symlink is not followed
 ,	EBPF_F_OK        = 1<<6
 ,	EBPF_F_SEEN_LNK  = 1<<7                                                              // a symlink has been followed during path resolution
-,	EBPF_F_SEEN_PROC = 1<<8                                                              // a symlink has been followed in /proc, care must be taken in case it is /proc/self or /proc/thread-self
 	// aliases
 ,	EBPF_F_DEP_ALL      = EBPF_F_DEP_LNK|EBPF_F_DEP_REG|EBPF_F_DEP_STAT                  // access all aspects of dep, such as with stat
-,	EBPF_F_SYSCALL_WIDE = EBPF_F_STOPPED|EBPF_F_OK     |EBPF_F_SEEN_LNK|EBPF_F_SEEN_PROC
+,	EBPF_F_SYSCALL_WIDE = EBPF_F_STOP   |EBPF_F_OK     |EBPF_F_SEEN_LNK
 } EbpfFlag ;
 
 typedef struct {
@@ -332,6 +336,7 @@ typedef struct {
 	uint64_t      fnv_seed2  ; // intialized to a random value at start of job
 	volatile bool overflow   ; // true if an event could not be reported
 	bool          readdir_ok ;
-} JobInfo ;
+	bool          is_overlay ; // true if any root_tab entry has is_overlay
+} EbpfJobInfo ;
 
 #endif

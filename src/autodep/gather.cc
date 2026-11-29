@@ -519,6 +519,10 @@ void Gather::_send_to_server( Fd fd , Jerr&& jerr , JobSlaveEntry&/*inout*/ jse=
 	_n_server_req_pending++ ; trace("wait_server",_n_server_req_pending) ;
 }
 
+void Gather::pre_enter() {
+	IF_HAS_EBPF( if (method==AutodepMethod::Ebpf) _ebpf_tracer.connect() ; ) // this may launch ebpf daemon, which must be from top-level namespace
+}
+
 template<class T> static void _launch_traced_child( Child& child , ::latch* ready , bool& early_err , Atomic<int>& wstatus ) {
 	T tracer ;
 	child.pre_exec = T::s_prepare_child ;
@@ -559,11 +563,11 @@ Fd Gather::_spawn_child() {
 	Trace trace("_spawn_child",child_stdin,child_stdout,child_stderr,method,autodep_env) ;
 	//
 	_add_env = {
-		{ "LMAKE_AUTODEP_ENV"         , autodep_env                     } // required even with method==None or ptrace to allow support (ldepend, lmake module, ...) to work
-	,	{ "LMAKE_LD_AUDIT"            , "_d$LIB/ld_audit.so"            } // simplify user life if they must set LD_AUDIT/LD_PRELOAD (e.g. in case of ssh) even with another method
-	,	{ "LMAKE_LD_PRELOAD"          , "_d$LIB/ld_preload.so"          } // .
-	,	{ "LMAKE_LD_PRELOAD_JEMALLOC" , "_d$LIB/ld_preload_jemalloc.so" } // .
-	,	{ "LMAKE_RUNNING"             , "1"                             }
+		{ "LMAKE_AUTODEP_ENV"         , autodep_env                                  } // required even with method==None or ptrace to allow support (ldepend, lmake module, ...) to work
+	,	{ "LMAKE_LD_AUDIT"            , lmake_root_s+"_d$LIB/ld_audit.so"            } // simplify user life if they must set LD_AUDIT/LD_PRELOAD (e.g. in case of ssh) even with another method
+	,	{ "LMAKE_LD_PRELOAD"          , lmake_root_s+"_d$LIB/ld_preload.so"          } // .
+	,	{ "LMAKE_LD_PRELOAD_JEMALLOC" , lmake_root_s+"_d$LIB/ld_preload_jemalloc.so" } // .
+	,	{ "LMAKE_RUNNING"             , "1"                                          }
 	} ;
 	_child.cmd_line   = cmd_line               ;
 	_child.env        = env                    ;
@@ -578,10 +582,10 @@ Fd Gather::_spawn_child() {
 Retry :
 	start_date = New ;                                                                             // record job start time as late as possible
 	switch (method) {
-		/**/             case AutodepMethod::None              :                                                                                     break ;
-		IF_HAS_LD_AUDIT( case AutodepMethod::LdAudit           : env_var = "LD_AUDIT"   ; env_val = lmake_root_s + "_d$LIB/ld_audit.so"            ; break ; )
-		/**/             case AutodepMethod::LdPreload         : env_var = "LD_PRELOAD" ; env_val = lmake_root_s + "_d$LIB/ld_preload.so"          ; break ;
-		/**/             case AutodepMethod::LdPreloadJemalloc : env_var = "LD_PRELOAD" ; env_val = lmake_root_s + "_d$LIB/ld_preload_jemalloc.so" ; break ;
+		/**/             case AutodepMethod::None              :                                                                                   break ;
+		IF_HAS_LD_AUDIT( case AutodepMethod::LdAudit           : env_var = "LD_AUDIT"   ; env_val = lmake_root_s+"_d$LIB/ld_audit.so"            ; break ; )
+		/**/             case AutodepMethod::LdPreload         : env_var = "LD_PRELOAD" ; env_val = lmake_root_s+"_d$LIB/ld_preload.so"          ; break ;
+		/**/             case AutodepMethod::LdPreloadJemalloc : env_var = "LD_PRELOAD" ; env_val = lmake_root_s+"_d$LIB/ld_preload_jemalloc.so" ; break ;
 		#if HAS_EBPF
 			case AutodepMethod::Ebpf :
 				Record::s_autodep_env(::copy(autodep_env)) ;

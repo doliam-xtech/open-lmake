@@ -622,6 +622,7 @@ struct ChrootFiles {
 void JobSpace::enter(
 	::vector_s&              /*out  */ report
 ,	::string  &              /*.    */ repo_root_s
+,	::string  &              /*.    */ lmake_root_s
 ,	::vector<UserTraceEntry>&/*inout*/ user_trace
 ,	SmallId                            small_id
 ,	::string   const&                  phy_lmake_root_s
@@ -636,7 +637,8 @@ void JobSpace::enter(
 	Trace trace("JobSpace::enter",self,small_id,phy_lmake_root_s,phy_repo_root_s,phy_tmp_dir_s,chroot_info,sub_repo_s,src_dirs_s,STR(kill_daemons),STR(may_mount_in_tmp)) ;
 	//
 	bool need_chroot = +self || +chroot_info ;
-	repo_root_s = repo_view_s | phy_repo_root_s ;
+	repo_root_s  = repo_view_s  | phy_repo_root_s  ;
+	lmake_root_s = lmake_view_s | phy_lmake_root_s ;
 	if ( !need_chroot && !kill_daemons ) {
 		if (!keep_tmp) _tmp_dir_s = phy_tmp_dir_s ;
 		trace("not_done",repo_root_s) ;
@@ -672,7 +674,6 @@ void JobSpace::enter(
 		phy_repo_super_s_ = dir_name_s(phy_repo_root_s,src_dir_depth) ; SWEAR(phy_repo_super_s_!="/") ;
 	}
 	::string const& phy_repo_super_s   = +repo_view_s ? phy_repo_super_s_ : repo_super_s ;                                  // fast path : only compute phy_repo_super_s if necessary
-	::string const& lmake_root_s       = lmake_view_s | phy_lmake_root_s                 ;
 	::string const& tmp_dir_s          = tmp_view_s   | phy_tmp_dir_s                    ;
 	bool            clean_tmp_dir_here = !may_mount_in_tmp                               ;                                  // if job may mount in tmp, we must clean tmp after umount
 	//
@@ -1166,15 +1167,6 @@ void JobStartRpcReply::mk_lmake_version() {
 		return ;
 	}
 	try {            // if using a different lmake, we must check compatibility and extract system info
-		#if HAS_EBPF
-			bool has_ebpf = false ;
-		#endif
-		#if HAS_LD_AUDIT
-			bool has_ld_audit = false ;
-		#endif
-		#if HAS_SECCOMP
-			bool has_seccomp  = false ;
-		#endif
 		uint64_t v_job = 0 ;
 		for( ::string const& line : AcFd(phy_lmake_root_s+"_lib/version.py",{.err_ok=true}).read_lines() ) {
 			if (line[0]=='#') continue ;
@@ -1182,17 +1174,6 @@ void JobStartRpcReply::mk_lmake_version() {
 			::string key = strip(line.substr(0    ,pos)) ;
 			::string val = strip(line.substr(pos+1    )) ;
 			switch (key[0]) {
-				case 'h' :
-					#if HAS_EBPF
-						if (key=="has_ebpf"    ) { has_ebpf     = val=="True" ; break ; }
-					#endif
-					#if HAS_LD_AUDIT
-						if (key=="has_ld_audit") { has_ld_audit = val=="True" ; break ; }
-					#endif
-					#if HAS_SECCOMP
-						if (key=="has_seccomp" ) { has_seccomp  = val=="True" ; break ; }
-					#endif
-				break ;
 				case 'j' : if (key=="job"                ) { v_job                             = from_string<uint64_t>(val) ; break ; }
 				break ;
 				case 'p' : if (key=="py_ld_library_path" ) { lmake_version.py_ld_library_path  = val.substr(1,val.size()-2) ; break ; } // suppress quotes
@@ -1208,15 +1189,6 @@ void JobStartRpcReply::mk_lmake_version() {
 		throw_unless( v_job==Version::Job     , "found job-version ",v_job," != expected ",Version::Job ) ;
 		throw_unless( +lmake_version.python   , "python path not found"                                 ) ;
 		throw_unless( +lmake_version.std_path , "standard PATH not found"                               ) ;
-		#if HAS_EBPF
-			if (method==AutodepMethod::Ebpf   ) throw_unless( has_ebpf     , "ebpf is not supported as autodep method"     ) ;
-		#endif
-		#if HAS_LD_AUDIT
-			if (method==AutodepMethod::LdAudit) throw_unless( has_ld_audit , "ld_audit is not supported as autodep method" ) ;
-		#endif
-		#if HAS_SECCOMP
-			if (method==AutodepMethod::Seccomp) throw_unless( has_seccomp  , "seccomp is not supported as autodep method"  ) ;
-		#endif
 	} catch (::string const& e) {
 		throw cat("cannot execute job with incompatible open-lmake (",e,") as per file _lib/version.py in root dir ",phy_lmake_root_s,rm_slash) ;
 	}
@@ -1225,22 +1197,21 @@ void JobStartRpcReply::mk_lmake_version() {
 void JobStartRpcReply::enter(
 		::vector_s&              /*out  */ accesses
 	,	::string  &              /*.    */ repo_root_s
+	,	::string  &              /*.    */ lmake_root_s
 	,	::vector<UserTraceEntry>&/*inout*/ user_trace
 	,	::string const&                    phy_repo_root_s
 	,	::string const&                    phy_tmp_dir_s
-	,	::string const&                    dflt_lmake_root_s
+	,	::string const&                    fast_report_pipe
 ) {
 	Trace trace("JobStartRpcReply::enter",phy_repo_root_s,phy_tmp_dir_s) ;
 	mk_lmake_version() ;
-	//
-	if (!phy_lmake_root_s) phy_lmake_root_s = dflt_lmake_root_s ;
 	//
 	autodep_env.repo_root_s = job_space.repo_view_s | phy_repo_root_s ;
 	autodep_env.tmp_dir_s   = job_space.tmp_view_s  | phy_tmp_dir_s   ;
 	SWEAR(+phy_tmp_dir_s) ;
 	try                       { mk_dir_empty_s( phy_tmp_dir_s , {.abs_ok=true} ) ; }
 	catch (::string const& e) { throw "cannot create tmp dir : "+e ;               }
-	if (autodep_env.lnk_support!=LnkSupport::FullExt) {                              // else tmp dir with symlinks are supported as they are seen as external, which follows symlinks
+	if (autodep_env.lnk_support!=LnkSupport::FullExt) {                                          // else tmp dir with symlinks are supported as they are seen as external, which follows symlinks
 		AcFd     fd   { phy_tmp_dir_s , {.flags=O_RDONLY|O_DIRECTORY} }   ;
 		::string rp_s = with_slash(read_lnk(cat("/proc/self/fd/",fd.fd))) ;
 		throw_unless( phy_tmp_dir_s==rp_s
@@ -1249,19 +1220,22 @@ void JobStartRpcReply::enter(
 		) ;
 	}
 	job_space.enter(
-		/*out*/  accesses
-	,	/*.  */  repo_root_s
+		/*out  */accesses
+	,	/*.    */repo_root_s
+	,	/*.    */lmake_root_s
 	,	/*inout*/user_trace
 	,	         small_id
 	,	         phy_lmake_root_s
 	,	         phy_repo_root_s
-	,	         phy_tmp_dir_s               , keep_tmp
+	,	         phy_tmp_dir_s , keep_tmp
 	,	         chroot_info
 	,	         autodep_env.sub_repo_s
 	,	         autodep_env.src_dirs_s
 	,	         kill_daemons
 	,	         autodep_env.mount_chroot_ok
 	) ;
+	/**/                   autodep_env.views_s          = job_space.flat_phys_s()              ;
+	if (+fast_report_pipe) autodep_env.fast_report_pipe = mk_glb(fast_report_pipe,repo_root_s) ; // fast_report_pipe is a pipe and only works locally
 	trace("done",accesses,repo_root_s) ;
 }
 

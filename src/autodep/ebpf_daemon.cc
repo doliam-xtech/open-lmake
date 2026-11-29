@@ -318,19 +318,19 @@ void self_test() ;
 int main( int argc , char* argv[] ) {
 	_g_exe = argv[0] ;
 	try {
-		if (argc>2) _usage() ;
-		::string arg     = argv[1] ;
-		int      timeout ;
-		if      (argc==1     ) timeout =      -1 ;
-		if      (arg=="lmake") timeout = 300'000 ;                                                                                       // XXX? : auto calibrate by using 100*start_time
-		else if (arg=="test" ) timeout =       0 ;
-		else                   _usage() ;
+		int  timeout   ;
+		bool for_lmake = false ;
+		if      (                        argc> 2       )   _usage() ;
+		else if (                        argc<=1       )   timeout =      -1 ;
+		else if ( ::string arg=argv[1] ; arg =="lmake" ) { timeout = 300'000 ; for_lmake = true ; }
+		else if (                        arg =="test"  )   timeout =       0 ;
+		else                                               _usage() ;
 		//
 		::filesystem::create_directories(SockDir) ;
 		Start start ;
 		if (start.already_running) {
 			log("daemon already running") ;
-			::printf("0\n") ;                                                                                                            // report another daemon is up and running
+			::printf("0\n") ;                                                                                                                // report another daemon is up and running
 			return 0 ;
 		}
 		reset_log() ;
@@ -340,20 +340,22 @@ int main( int argc , char* argv[] ) {
 		self_test() ;
 		if (!timeout) return 0 ;
 		//
-		::string           master_name = get_sock_name()     ;
-		const char*        master_cn   = master_name.c_str() ;
-		struct sockaddr_un addr        = {}                  ; addr.sun_family = AF_UNIX ; ::strncpy( addr.sun_path , master_cn , sizeof(addr.sun_path)-1 ) ;
+		::string           master_sock   = get_sock_name()     ;
+		const char*        master_sock_c = master_sock.c_str() ;
+		struct sockaddr_un addr          = {}                  ; addr.sun_family = AF_UNIX ; ::strncpy( addr.sun_path , master_sock_c , sizeof(addr.sun_path)-1 ) ;
 		//
 		int master_fd = ::socket( AF_UNIX , SOCK_STREAM|SOCK_CLOEXEC , 0/*protocol*/ ) ; if (master_fd<0) { log_errno("cannot create socket") ; return 1 ; }
 		//
-		/**/::unlink( master_cn                                        )     ;                                                           // best effort
-		if (::bind  ( master_fd , (struct sockaddr*)&addr,sizeof(addr) )!=0) { log_errno("cannot bind %s"     ,master_cn) ; return 1 ; }
-		/**/::chmod ( master_cn , 0666                                 )     ;                                                           // best effort, allow unprivileged jobs
-		if (::listen( master_fd , 64                                   )!=0) { log_errno("cannot listen on %s",master_cn) ; return 1 ; }
-		log("ready, listening on %s",master_cn) ;
+		/**/::unlink( master_sock_c                                    )     ;                                                               // best effort
+		if (::bind  ( master_fd , (struct sockaddr*)&addr,sizeof(addr) )!=0) { log_errno("cannot bind %s"     ,master_sock_c) ; return 1 ; }
+		/**/::chmod ( master_sock_c , 0666                             )     ;                                                               // best effort, allow unprivileged jobs
+		if (::listen( master_fd , 64                                   )!=0) { log_errno("cannot listen on %s",master_sock_c) ; return 1 ; }
+		log("ready, listening on %s",master_sock_c) ;
 		start.started() ;
-		::printf("1\n") ;                                                                                                                // report we are up and running
-		::fclose(stdout) ;
+		if (for_lmake) {
+			::printf("1\n")  ;                                                                                                               // report we are up and running
+			::fclose(stdout) ;                                                                                                               // .
+		}
 		//
 		::vector<::epoll_event>  events ;
 		::unordered_map<int,Job> jobs   ;
@@ -362,12 +364,12 @@ int main( int argc , char* argv[] ) {
 		::epoll_event e { .events=EPOLLIN , .data{.fd=master_fd} } ;
 		if (::epoll_ctl(ep_fd,EPOLL_CTL_ADD,master_fd,&e)!=0) throw "cannot add master event to epoll fd"s ;
 		events.push_back({}) ;
-		for( uint8_t n_wait_jobs=1 ;;) {                                                                                                 // wait for first job (that launched us)
+		for( uint8_t n_wait_jobs=1 ;;) {                                                                                                     // wait for first job (that launched us)
 			int to = timeout ;
 			if (n_wait_jobs              ) to = -1 ;
-			if (events.size()>1/*master*/) to = -1 ;                                                                                     // waiting for on going jobs
+			if (events.size()>1/*master*/) to = -1 ;                                                                                         // waiting for on going jobs
 			int n_events = ::epoll_wait( ep_fd , events.data() , events.size() , to ) ; if ( n_events<0) throw "cannot wait epoll fd"s ;
-			/**/                                                                        if (!n_events  ) break ;                         // timeout has expired
+			/**/                                                                        if (!n_events  ) break ;                             // timeout has expired
 			//
 			int events_sz = events.size() ;
 			for( int i=0 ; i<n_events ; i++ ) {
@@ -600,7 +602,7 @@ void self_test() {
 		//
 		::filesystem::remove_all( dir_name                ) ;
 		::mkdir                 ( dir_name.c_str() , 0777 ) ;
-		RingBufBase::s_add_root( EBPF_ROOT_ID_PLAIN , dir_name ) ;
+		RingBufBase::s_add_root( {.root_id=EBPF_ROOT_ID_REPO,.is_overlay=false,.has_sub=false} , dir_name , true/*add_uphill*/ ) ;
 		//
 		if ( pid_t child=fork() ; !child ) {            // in child
 			tracee(dir_name) ;

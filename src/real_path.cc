@@ -97,7 +97,7 @@ void RealPath::_Dvg::update( ::string_view domain_s , ::string const& chk ) {
 	if (ds<chk.size()) ok = chk[ds]=='/' ;
 }
 
-RealPath::RealPath( RealPathEnv const& rpe , pid_t p ) : tid{p} , _env{&rpe} , _repo_root_sz{_env->repo_root_s.size()} , _nfs_guard{rpe.file_sync} {
+RealPath::RealPath( RealPathEnv const& rpe , pid_t p ) : tid{p} , env{&rpe} , _repo_root_sz{env->repo_root_s.size()} , _nfs_guard{rpe.file_sync} {
 	/**/                SWEAR( is_abs(rpe.repo_root_s) , rpe.repo_root_s ) ;
 	if (+rpe.tmp_dir_s) SWEAR( is_abs(rpe.tmp_dir_s  ) , rpe.tmp_dir_s   ) ;
 	//
@@ -118,7 +118,7 @@ size_t RealPath::_find_src_idx(::string const& real) const {
 RealPath::SolveReport RealPath::solve( FileView file , bool no_follow ) {
 	static constexpr int NMaxLnks = MAXSYMLINKS ;                         // max number of links to follow before decreting it is a loop
 	//
-	::string_view tmp_dir_s = +_env->tmp_dir_s ? ::string_view(_env->tmp_dir_s) : ::string_view(P_tmpdir "/") ;
+	::string_view tmp_dir_s = +env->tmp_dir_s ? ::string_view(env->tmp_dir_s) : ::string_view(P_tmpdir "/") ;
 	//
 	SolveReport res           ;
 	::vector_s& lnks          = res.lnks          ;
@@ -140,10 +140,10 @@ RealPath::SolveReport RealPath::solve( FileView file , bool no_follow ) {
 		if (real.size()==1) real.clear() ;                                // if '/', we must substitute the empty string to enforce invariant
 	}
 	real.reserve(real.size()+1+file.file.size()) ;                        // anticipate no link
-	_Dvg in_repo { _env->repo_root_s , real } ;                           // keep track of where we are w.r.t. repo , track symlinks according to lnk_support policy
-	_Dvg in_tmp  { tmp_dir_s         , real } ;                           // keep track of where we are w.r.t. tmp  , always track symlinks
-	_Dvg in_proc { "/proc/"          , real } ;                           // keep track of where we are w.r.t. /proc, always track symlinks
-	_Dvg in_dev  { "/dev/"           , real } ;                           // keep track of where we are w.r.t. /dev , always track symlinks
+	_Dvg in_repo { env->repo_root_s , real } ;                            // keep track of where we are w.r.t. repo , track symlinks according to lnk_support policy
+	_Dvg in_tmp  { tmp_dir_s        , real } ;                            // keep track of where we are w.r.t. tmp  , always track symlinks
+	_Dvg in_proc { "/proc/"         , real } ;                            // keep track of where we are w.r.t. /proc, always track symlinks
+	_Dvg in_dev  { "/dev/"          , real } ;                            // keep track of where we are w.r.t. /dev , always track symlinks
 	// loop INVARIANT : accessed file is real+'/'+file.file.substr(pos)
 	// when pos>file.file.size(), we are done and result is real
 	size_t   end      ;
@@ -152,10 +152,10 @@ RealPath::SolveReport RealPath::solve( FileView file , bool no_follow ) {
 	for (
 	;	pos <= file.file.size()
 	;		pos = end + 1
-		,	in_repo.update( _env->repo_root_s , real )                    // all domains start only when inside, i.e. the domain root is not part of the domain
-		,	in_tmp .update( tmp_dir_s         , real )                    // .
-		,	in_proc.update( "/proc/"          , real )                    // .
-		,	in_dev .update( "/dev/"           , real )                    // .
+		,	in_repo.update( env->repo_root_s , real )                     // all domains start only when inside, i.e. the domain root is not part of the domain
+		,	in_tmp .update( tmp_dir_s        , real )                     // .
+		,	in_proc.update( "/proc/"         , real )                     // .
+		,	in_dev .update( "/dev/"          , real )                     // .
 	) {
 		end = file.file.find( '/' , pos ) ;
 		bool last = end==Npos ;
@@ -170,19 +170,19 @@ RealPath::SolveReport RealPath::solve( FileView file , bool no_follow ) {
 		}
 		size_t prev_real_size = real.size() ;
 		size_t src_idx        = Npos        ;                             // Npos means not in a source dir
-		real.push_back('/')           ;
+		real.push_back('/')                ;
 		real.append(file.file,pos,end-pos) ;
 		if ( !exists                        ) continue       ;            // if !exists, no hope to find a symbolic link but continue cleanup of empty, . and .. components
 		if ( no_follow && last              ) continue       ;            // dont care about last component if no_follow
 		if ( +in_tmp || +in_proc || +in_dev ) goto HandleLnk ;            // note that tmp can lie within repo
 		if ( +in_repo                       ) {
 			if (real.size()<_repo_root_sz) continue ;                     // at repo root, no sym link to handle
-		} else if (_env->lnk_support!=LnkSupport::FullExt) {
+		} else if (env->lnk_support!=LnkSupport::FullExt) {
 			src_idx = _find_src_idx(real) ;
 			if (src_idx==Npos) continue ;
 		}
 		//
-		switch (_env->lnk_support) {
+		switch (env->lnk_support) {
 			case LnkSupport::None :            continue ;
 			case LnkSupport::File : if (!last) continue ;                 // only handle sym links as last component
 		DN}                                                               // NO_COV
@@ -199,9 +199,9 @@ RealPath::SolveReport RealPath::solve( FileView file , bool no_follow ) {
 			// - d & d/e will be indrectly depended on through caller depending on d/e/f (the real accessed file returned as the result)
 			continue ;
 		}
-		if      ( +in_repo && !in_tmp ) lnks.push_back( real.substr(_repo_root_sz)                                                    ) ;
-		else if ( src_idx!=Npos       ) lnks.push_back( _env->src_dirs_s[src_idx] + substr_view(real,_abs_src_dirs_s[src_idx].size()) ) ;
-		if      ( n_lnks++>=NMaxLnks  ) return {{},::move(lnks)} ;                                                                        // link loop detected, same check as system
+		if      ( +in_repo && !in_tmp ) lnks.push_back( real.substr(_repo_root_sz)                                                   ) ;
+		else if ( src_idx!=Npos       ) lnks.push_back( env->src_dirs_s[src_idx] + substr_view(real,_abs_src_dirs_s[src_idx].size()) ) ;
+		if      ( n_lnks++>=NMaxLnks  ) return {{},::move(lnks)} ;                                                                       // link loop detected, same check as system
 		if      ( !last               )   nxt << '/'<<(file.file.data()+end+1) ; // append unprocessed part, avoiding copy would be very complex (would need a stack) and links to dir are rare
 		if      ( nxt[0]=='/'         ) { end =  0 ; prev_real_size = 0 ; }      // absolute link target : flush real
 		else                              end = -1 ;                             // end must point to the /, invent a virtual one before the string
@@ -221,15 +221,15 @@ RealPath::SolveReport RealPath::solve( FileView file , bool no_follow ) {
 			real.erase(0,_repo_root_sz) ;
 			res.file_loc = _lcl_file_loc(real) ;
 			if (res.file_loc==FileLoc::Repo) {
-				if      ( _env->lnk_support>=LnkSupport::File && !no_follow           ) res.file_accessed = Yes   ;
-				else if ( _env->lnk_support>=LnkSupport::Full && real.find('/')!=Npos ) res.file_accessed = Maybe ;
+				if      ( env->lnk_support>=LnkSupport::File && !no_follow           ) res.file_accessed = Yes   ;
+				else if ( env->lnk_support>=LnkSupport::Full && real.find('/')!=Npos ) res.file_accessed = Maybe ;
 			}
 		}
 	} else if ( size_t i=_find_src_idx(real) ; i!=Npos ) {
-		real         = _env->src_dirs_s[i] + ::string_view(real).substr(_abs_src_dirs_s[i].size()) ;
-		res.file_loc = FileLoc::SrcDir                                                             ;
-		if      ( _env->lnk_support>=LnkSupport::File && !no_follow                                      ) res.file_accessed = Yes   ;
-		else if ( _env->lnk_support>=LnkSupport::Full && real.find('/',_env->src_dirs_s[i].size())!=Npos ) res.file_accessed = Maybe ;
+		real         = env->src_dirs_s[i] + ::string_view(real).substr(_abs_src_dirs_s[i].size()) ;
+		res.file_loc = FileLoc::SrcDir                                                            ;
+		if      ( env->lnk_support>=LnkSupport::File && !no_follow                                     ) res.file_accessed = Yes   ;
+		else if ( env->lnk_support>=LnkSupport::Full && real.find('/',env->src_dirs_s[i].size())!=Npos ) res.file_accessed = Maybe ;
 	}
 	return res ;
 }
@@ -242,8 +242,8 @@ RealPath::SolveReport RealPath::solve( FileView file , bool no_follow ) {
 		//
 		if ( sr.file_loc>FileLoc::Dep && sr.file_loc!=FileLoc::Tmp ) break ;                               // if we escaped from the repo, there is no more deps to gather
 		//
-		::string abs_real = mk_glb(sr.real,_env->repo_root_s) ;
-		Accesses a        = Access::Reg                       ; if (sr.file_accessed==Yes) a |= Access::Lnk ;
+		::string abs_real = mk_glb(sr.real,env->repo_root_s) ;
+		Accesses a        = Access::Reg                      ; if (sr.file_accessed==Yes) a |= Access::Lnk ;
 		//
 		if (sr.file_loc<=FileLoc::Dep) res.emplace_back( ::move(sr.real) , a ) ;
 		try {

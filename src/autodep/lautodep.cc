@@ -192,24 +192,23 @@ int main( int argc , char* argv[] ) {
 		throw_if( !tmp_dir                                                                                    , "tmp dir must be specified"                                              ) ;
 		throw_if(                                        !is_abs(tmp_dir                                    ) , "tmp dir must be absolute : "   ,tmp_dir                                 ) ;
 		//
-		/**/                                      jsrr.keep_tmp               =                        cmd_line.flags    [ CmdFlag::KeepTmp        ]  ;
-		/**/                                      jsrr.key                    =                        "debug"                                        ;
-		if (cmd_line.flags[CmdFlag::Autodep    ]) jsrr.method                 = mk_enum<AutodepMethod>(cmd_line.flag_args[+CmdFlag::Autodep        ]) ;
-		if (cmd_line.flags[CmdFlag::ChrootDir  ]) jsrr.chroot_info.dir_s      = with_slash            (cmd_line.flag_args[+CmdFlag::ChrootDir      ]) ;
-		if (cmd_line.flags[CmdFlag::LmakeRoot  ]) jsrr.phy_lmake_root_s       = with_slash            (cmd_line.flag_args[+CmdFlag::LmakeRoot      ]) ;
-		else                                      jsrr.phy_lmake_root_s       =                        *g_lmake_root_s                                ;
-		/**/                                      jsrr.kill_daemons           =                        cmd_line.flags    [ CmdFlag::KillDaemons    ]  ;
-		if (cmd_line.flags[CmdFlag::LmakeView  ]) job_space.lmake_view_s      = with_slash            (cmd_line.flag_args[+CmdFlag::LmakeView      ]) ;
-		if (cmd_line.flags[CmdFlag::RepoView   ]) job_space.repo_view_s       = with_slash            (cmd_line.flag_args[+CmdFlag::RepoView       ]) ;
-		if (cmd_line.flags[CmdFlag::TmpView    ]) job_space.tmp_view_s        = with_slash            (cmd_line.flag_args[+CmdFlag::TmpView        ]) ;
-		/**/                                      autodep_env.ext_read_ok     =                        cmd_line.flags    [ CmdFlag::ExternalReadOk ]  ;
-		/**/                                      autodep_env.ext_write_ok    =                        cmd_line.flags    [ CmdFlag::ExternalWriteOk]  ;
-		/**/                                      autodep_env.io_uring_ok     =                        cmd_line.flags    [ CmdFlag::IoUringOk      ]  ;
-		/**/                                      autodep_env.mount_chroot_ok =                        cmd_line.flags    [ CmdFlag::MountChrootOk  ]  ;
-		/**/                                      autodep_env.readdir_ok      =                        cmd_line.flags    [ CmdFlag::ReaddirOk      ]  ;
-		if (cmd_line.flags[CmdFlag::Cwd        ]) autodep_env.sub_repo_s      = with_slash            (cmd_line.flag_args[+CmdFlag::Cwd            ]) ;
-		if (cmd_line.flags[CmdFlag::LinkSupport]) autodep_env.lnk_support     = mk_enum<LnkSupport>   (cmd_line.flag_args[+CmdFlag::LinkSupport    ]) ;
-		/**/                                      autodep_env.views_s         = job_space.flat_phys_s()                                               ;
+		/**/                                      jsrr.keep_tmp               =                                     cmd_line.flags    [ CmdFlag::KeepTmp        ]   ;
+		/**/                                      jsrr.key                    =                                     "debug"                                         ;
+		if (cmd_line.flags[CmdFlag::Autodep    ]) jsrr.method                 = mk_supported(mk_enum<AutodepMethod>(cmd_line.flag_args[+CmdFlag::Autodep        ])) ;
+		if (cmd_line.flags[CmdFlag::ChrootDir  ]) jsrr.chroot_info.dir_s      = with_slash                         (cmd_line.flag_args[+CmdFlag::ChrootDir      ])  ;
+		if (cmd_line.flags[CmdFlag::LmakeRoot  ]) jsrr.phy_lmake_root_s       = with_slash                         (cmd_line.flag_args[+CmdFlag::LmakeRoot      ])  ;
+		else                                      jsrr.phy_lmake_root_s       =                                     *g_lmake_root_s                                 ;
+		/**/                                      jsrr.kill_daemons           =                                     cmd_line.flags    [ CmdFlag::KillDaemons    ]   ;
+		if (cmd_line.flags[CmdFlag::LmakeView  ]) job_space.lmake_view_s      = with_slash                         (cmd_line.flag_args[+CmdFlag::LmakeView      ])  ;
+		if (cmd_line.flags[CmdFlag::RepoView   ]) job_space.repo_view_s       = with_slash                         (cmd_line.flag_args[+CmdFlag::RepoView       ])  ;
+		if (cmd_line.flags[CmdFlag::TmpView    ]) job_space.tmp_view_s        = with_slash                         (cmd_line.flag_args[+CmdFlag::TmpView        ])  ;
+		/**/                                      autodep_env.ext_read_ok     =                                     cmd_line.flags    [ CmdFlag::ExternalReadOk ]   ;
+		/**/                                      autodep_env.ext_write_ok    =                                     cmd_line.flags    [ CmdFlag::ExternalWriteOk]   ;
+		/**/                                      autodep_env.io_uring_ok     =                                     cmd_line.flags    [ CmdFlag::IoUringOk      ]   ;
+		/**/                                      autodep_env.mount_chroot_ok =                                     cmd_line.flags    [ CmdFlag::MountChrootOk  ]   ;
+		/**/                                      autodep_env.readdir_ok      =                                     cmd_line.flags    [ CmdFlag::ReaddirOk      ]   ;
+		if (cmd_line.flags[CmdFlag::Cwd        ]) autodep_env.sub_repo_s      = with_slash                         (cmd_line.flag_args[+CmdFlag::Cwd            ])  ;
+		if (cmd_line.flags[CmdFlag::LinkSupport]) autodep_env.lnk_support     = mk_enum<LnkSupport>                (cmd_line.flag_args[+CmdFlag::LinkSupport    ])  ;
 		//
 		try { jsrr.env               = _mk_env       (cmd_line.flag_args[+CmdFlag::Env       ]) ; } catch (::string const& e) { throw "bad env format : "        +e ; }
 		try { autodep_env.src_dirs_s = _mk_src_dirs_s(cmd_line.flag_args[+CmdFlag::SourceDirs]) ; } catch (::string const& e) { throw "bad source_dirs format : "+e ; }
@@ -222,30 +221,28 @@ int main( int argc , char* argv[] ) {
 			if ( uid_t uid=::getuid() ) { if ( struct passwd* pw=::getpwuid(uid) ) jsrr.chroot_info.user   = pw->pw_name ; }
 			if ( gid_t gid=::getgid() ) { if ( struct group * gr=::getgrgid(gid) ) jsrr.chroot_info.group  = gr->gr_name ; }
 		}
-		//
 		jsrr.interpreter = ::move(cmd_line.args) ;
+		//
+		gather.pre_enter() ;
 		jsrr.enter(
-			/*out  */::ref(::vector_s())
-		,	/*.    */::ref(::string                ())/*repo_root_s*/
+			/*out  */::ref(::vector_s()              )/*enter_accesses*/
+		,	/*.    */::ref(::string                ())/*repo_root_s   */
+		,	/*.    */gather.lmake_root_s
 		,	/*inout*/::ref(::vector<UserTraceEntry>())
 		,	         *g_repo_root_s
 		,	         with_slash(tmp_dir)
-		,	         *g_lmake_root_s
 		) ;
 		if (cmd_line.flags[CmdFlag::ExpandEnv]) jsrr.update_env( /*out*/::ref(::vmap_ss())/*dyn_env*/ , *g_repo_root_s , with_slash(tmp_dir) ) ;
 	} catch (::string const& e) { syntax.usage(e) ; }
 	//
-	Status     status  ;
-	::map_ss   cmd_env = mk_map(jsrr.env) ;
-	BlockedSig blocked { {SIGINT} }       ;
-	gather.autodep_env  = ::move(autodep_env)                            ;
-	gather.cmd_line     = jsrr.interpreter                               ;
-	gather.env          = &cmd_env                                       ;
-	gather.lmake_root_s = job_space.lmake_view_s | jsrr.phy_lmake_root_s ;
-	gather.method       = jsrr.method                                    ;
-	//       vvvvvvvvvvvvvvvvvvv
-	status = gather.exec_child() ;
-	//       ^^^^^^^^^^^^^^^^^^^
+	gather.autodep_env = ::move(autodep_env)            ;
+	gather.cmd_line    = jsrr.interpreter               ;
+	gather.env         = new ::map_ss{mk_map(jsrr.env)} ;                    // ensure long enough lifetime
+	//
+	BlockedSig blocked { {SIGINT} } ;
+	//              vvvvvvvvvvvvvvvvvvv
+	Status status = gather.exec_child() ;
+	//              ^^^^^^^^^^^^^^^^^^^
 	//
 	try                       { jsrr.exit() ;        }
 	catch (::string const& e) { exit(Rc::System,e) ; }

@@ -61,119 +61,147 @@ static Pdate _now(EbpfEventHdr const& hdr) {
 	else                     return        New                         ;
 } ;
 
-FileInfo AutodepEbpf::Consumer::_mk_info( EbpfEventHdr const& hdr , ::string const& file ) {
-	FileTag tag ;
-	switch (hdr.file_kind) {
-		case EBPF_FILE_UNKNOWN : SWEAR( hdr.flags&EBPF_F_STOPPED , hdr.syscall,hdr.flags,file ) ; return {file} ; // must stop job to access file, else file could have changed since access
-		case EBPF_FILE_EXIST   : tag = FileTag::Reg                                    ;          break         ; // XXX : find a better way to represent existing files
-		case EBPF_FILE_NO_FILE : tag = FileTag::None                                   ;          break         ;
-		case EBPF_FILE_DIR     : tag = FileTag::Dir                                    ;          break         ;
-		case EBPF_FILE_LNK     : tag = FileTag::Lnk                                    ;          break         ;
-		case EBPF_FILE_REG     : tag = hdr.access.size ? FileTag::Reg : FileTag::Empty ;          break         ;
-		case EBPF_FILE_EXE     : tag = FileTag::Exe                                    ;          break         ;
-	DF}
-	return { hdr.access.size , {New,hdr.access.mtime_ns,tag} } ;
-}
-
-::pair_s<bool/*in_repo*/> AutodepEbpf::Consumer::_mk_real( ThreadCtx const& ctx , EbpfEventHdr const& hdr , ::string const& path ) {
-	if (hdr.root_id<EBPF_ROOT_ID_REPORT) return { {} , false/*in_repo*/ } ;                                                          // when we implement dir rename, we will have to handle these cases
-	::string file = path ;
-	FileLoc  loc  ;
-	//
-	if ( !(hdr.flags&EBPF_F_DEP_ALL) && hdr.flags&EBPF_F_NO_FOLLOW ) {                                                               // we must check if dir is a symlink
-		if (!file) return { {} , false/*in_repo*/ } ;
-		file = dir_name_s(file) ;
-		if (!file) {
-			if ( hdr.kind==EBPF_READDIR && hdr.root_id==EBPF_ROOT_ID_REPO ) return { "." , true /*in_repo*/ } ;
-			else                                                            return { {}  , false/*.      */ } ;
-		}
-		file << rm_slash ;
-	}
-	switch (hdr.root_id) {
-		case EBPF_ROOT_ID_ABS :
-			if (!file) return { {} , false/*in_repo*/ } ;
-		break ;
-		case EBPF_ROOT_ID_REPO :
-			if      (+file                 ) file = path.substr(1) ;
-			else if (hdr.kind==EBPF_READDIR) return { "." , true /*in_repo*/ } ;
-			else                             return { {}  , false/*.      */ } ;
-		break ;
-		default :
-			EbpfRootId i = hdr.root_id-EBPF_ROOT_ID_SRC_DIR ;
-			SWEAR( i<_rpe.src_dirs_s.size() , hdr.root_id,_rpe.src_dirs_s.size() ) ;
-			if      ( +file || hdr.kind==EBPF_READDIR ) file = cat(_rpe.src_dirs_s[i],substr_view(file,1)) ;                         // ignore initial / of file
-			if      ( +file                           ) {}
-			else if ( hdr.kind==EBPF_READDIR          ) return { file , false/*in_repo*/ } ;
-			else                                        return { {}   , false/*.      */ } ;
-	}
-	//
-	if (hdr.flags&EBPF_F_SEEN_LNK) {
-		_rp.tid = ctx.tid ;
-		RealPath::SolveReport sr = _rp.solve( file , hdr.flags&EBPF_F_NO_FOLLOW ) ;
-		file = ::move(sr.real    ) ;
-		loc  =        sr.file_loc  ;
-	} else {
-		if (!(hdr.flags&EBPF_F_CANON)) file = mk_canon(file) ;
-		switch (hdr.root_id) {
-			case EBPF_ROOT_ID_ABS  : tie(file,loc) = _rpe.file_loc(file) ; break ;
-			case EBPF_ROOT_ID_REPO : return { file , true /*in_repo*/ } ;
-			default                : return { file , false/*.      */ } ;
-		}
-	}
-	if (loc<=FileLoc::Dep) return { file , loc==FileLoc::Repo } ;
-	else                   return { {}   , false              } ;
-}
-
 void AutodepEbpf::Consumer::init(Gather& g) {
-	_gather = &g                      ;
-	_rpe    = Record::s_autodep_env() ; _rpe.file_sync = FileSync::None ;
-	_rp     = RealPath(_rpe)          ;
+	AutodepEnv const& ade = Record::s_autodep_env() ;
+	//
+	_gather = &g                                                   ;
+	_rp     = RealPath(ade)                                        ;
+	_locs   = ::vector( +EBPF_ROOT_ID_SRC_DIR , FileLoc::Unknown ) ;
+	//
+	_locs[EBPF_ROOT_ID_SUPER ] = FileLoc::Ext     ;
+	_locs[EBPF_ROOT_ID_EXTERN] = FileLoc::Ext     ;
+	_locs[EBPF_ROOT_ID_ABS   ] = FileLoc::Unknown ;
+	_locs[EBPF_ROOT_ID_REPO  ] = FileLoc::Repo    ;
+	//
+	for( auto const& sd_s         : ade.src_dirs_s ) _locs.push_back(ade.file_loc(sd_s).second) ;
+	for( auto const& [v_s,phys_s] : ade.views_s    ) {
+		::vector<FileLoc>& phy_locs = _phys_locs.emplace_back() ;
+		/**/                                _locs   .push_back(ade.file_loc(v_s).second) ;
+		for( ::string const& p_s : phys_s ) phy_locs.push_back(ade.file_loc(p_s).second) ;
+	}
 }
 
-void AutodepEbpf::Consumer::_handle_hdr( ThreadCtx const& ctx , EbpfEventHdr const& hdr , ::string const& path , bool is_dst ) {
-	::pair_s<bool/*in_repo*/> real_lcl = _mk_real( ctx , hdr , path           )                   ; if (!real_lcl.first) return ;
-	FileInfo                  fi       = _mk_info(       hdr , real_lcl.first )                   ;
-	AccessDigest              ad       ;
-	Comment                   c        = CommentTab[bool(hdr.syscall&0x8000)][hdr.syscall&0x7fff] ;
-	CommentExts               ces      ;
-	if (real_lcl.second) {
+void AutodepEbpf::Consumer::_handle_hdr( EbpfEventHdr const& hdr , ::string const& path , bool is_dst ) {
+	AutodepEnv const& ade       = Record::s_autodep_env()                                  ;
+	Comment           c         = CommentTab[bool(hdr.syscall&0x8000)][hdr.syscall&0x7fff] ;
+	CommentExts       ces       ;
+	bool              is_rename = hdr.kind==EBPF_RENAME || hdr.kind==EBPF_EXCHANGE         ;
+	bool              is_canon  = hdr.flags&EBPF_F_CANON                                   ;
+	Pdate             now       = _now(hdr)                                                ;
+	FileLoc           loc       = _locs[hdr.root_id]                                       ; if (loc==FileLoc::Ext) return ;     // will be needed when dir rename is supported
+	//
+	// compute accesses
+	AccessDigest ad ;
+	if (hdr.flags&EBPF_F_OK)
 		switch (hdr.kind) {
+			case EBPF_LINK     : if (is_dst) ad.write = Yes ; break ;
 			case EBPF_RENAME   :
-			case EBPF_EXCHANGE : throw_if( fi.tag()==FileTag::Dir , "moving dir ",real_lcl.first," not implemented yet" ) ; break ;
-			default            : ;
-		}
-		if (hdr.flags&EBPF_F_OK)
-			switch (hdr.kind) {
-				case EBPF_LINK     : ad.write = No|is_dst ; break ;
-				case EBPF_RENAME   :
-				case EBPF_EXCHANGE :
-				case EBPF_WRITE    :
-				case EBPF_UNLINK   : ad.write = Yes       ; break ;
-			DN}
-	}
+			case EBPF_EXCHANGE :
+			case EBPF_WRITE    :
+			case EBPF_UNLINK   :             ad.write = Yes ; break ;
+		DN}
 	switch (hdr.kind) {
 		case EBPF_PATH_RES : ces         |= CommentExt::Link ; break ;
-		case EBPF_EXEC     :                                   break ;   // XXX : process all open files if !ok as they may not be all reported
+		case EBPF_EXEC     :                                   break ;                                                           // XXX : process all open files if !ok as they may not be all reported
 		case EBPF_READDIR  : ad.read_dir  = true             ; break ;
-		default : ;
+	DN}
+	if (hdr.flags&EBPF_F_NO_FOLLOW) ces         |= CommentExt::NoFollow ;
+	else                            ad.accesses |= Access::Lnk          ;                                                        // we must follow link if it is one
+	if (hdr.flags&EBPF_F_DEP_LNK  ) ad.accesses |= Access::Lnk          ;
+	if (hdr.flags&EBPF_F_DEP_REG  ) ad.accesses |= Access::Reg          ;
+	if (hdr.flags&EBPF_F_DEP_STAT ) ad.accesses |= Access::Stat         ;
+	//
+	// compute real & loc
+	::string real ;
+	switch (hdr.root_id) {
+		case EBPF_ROOT_ID_ABS  : { if (+path) real = path           ; else return ; } break ;
+		case EBPF_ROOT_ID_REPO : { if (+path) real = path.substr(1) ;               } break ;
+		default :
+			SWEAR( hdr.root_id>=EBPF_ROOT_ID_SRC_DIR , hdr.root_id ) ;
+			EbpfRootId      i   = hdr.root_id - EBPF_ROOT_ID_SRC_DIR ;
+			::string const* pfx_s ;
+			if      (                            i<ade.src_dirs_s.size() ) pfx_s = &ade.src_dirs_s[i]       ;
+			else if ( i-=ade.src_dirs_s.size() , i<ade.views_s   .size() ) pfx_s = &ade.views_s   [i].first ;
+			else                                                           FAIL(hdr.root_id,ade.src_dirs_s.size(),ade.views_s.size()) ;
+			//
+			if      (+*pfx_s) { SWEAR( pfx_s->back()=='/' , *pfx_s ) ; real = cat(substr_view(*pfx_s,0,pfx_s->size()-1),path) ; }
+			else if (+path  ) { SWEAR( path[0]      =='/' , path   ) ; real = path.substr(1)                                  ; }
 	}
-	if (hdr.flags&EBPF_F_NO_FOLLOW) ces |= CommentExt::NoFollow ;
-	if (hdr.flags&EBPF_F_DEP_ALL) {
-		if (  hdr.flags&EBPF_F_DEP_LNK   ) ad.accesses |= Access::Lnk  ;
-		if (  hdr.flags&EBPF_F_DEP_REG   ) ad.accesses |= Access::Reg  ;
-		if (  hdr.flags&EBPF_F_DEP_STAT  ) ad.accesses |= Access::Stat ;
-		if (!(hdr.flags&EBPF_F_NO_FOLLOW)) ad.accesses |= Access::Lnk  ; // we must follow link if it is one
+	if ( !real                        ) { loc=FileLoc::RepoRoot ; real = "." ; }
+	if ( !ad.accesses && ad.write==No ) {                                                                                        // if no access to file, we must ensure its dir is not a link
+		if (real=="."){ real = ".."                       ; is_canon = false ; loc = FileLoc::Unknown ; }
+		else            real = no_slash(dir_name_s(real)) ;
+		ad.accesses |= Access::Lnk ;
+	}
+	if (hdr.flags&EBPF_F_SEEN_LNK) {
+		RealPath::SolveReport sr = _rp.solve( real , hdr.flags&EBPF_F_NO_FOLLOW ) ;
+		real = ::move(sr.real    ) ;
+		loc  =        sr.file_loc  ;
 	} else {
-		ad.accesses |= Access::Lnk ;                                     // for path resolution, if no_follow, file is actually the dir of the actually accessed file
+		if (!is_canon            )     real      = mk_canon    (real) ;
+		if (loc==FileLoc::Unknown) tie(real,loc) = ade.file_loc(real) ;
 	}
-	_gather->new_access( _now(hdr) , ::move(real_lcl.first) , ad , fi , Yes/*late*/ , c , ces ) ;
+	//
+	// compute file info
+	FileTag  tag ;
+	FileInfo fi  ;
+	switch (hdr.file_kind) {
+		case EBPF_FILE_UNKNOWN : SWEAR( hdr.flags&EBPF_F_STOP , hdr.syscall,hdr.flags,real ) ; fi = {real} ; goto DoneFileInfo ; // job must be stopped or file could change after access
+		case EBPF_FILE_EXIST   : tag = FileTag::Reg                                    ;                     break             ; // XXX : find a better way to represent existing files
+		case EBPF_FILE_NO_FILE : tag = FileTag::None                                   ;                     break             ;
+		case EBPF_FILE_DIR     : tag = FileTag::Dir                                    ;                     break             ;
+		case EBPF_FILE_LNK     : tag = FileTag::Lnk                                    ;                     break             ;
+		case EBPF_FILE_REG     : tag = hdr.access.size ? FileTag::Reg : FileTag::Empty ;                     break             ;
+		case EBPF_FILE_EXE     : tag = FileTag::Exe                                    ;                     break             ;
+	DF}
+	fi = { hdr.access.size , {New,hdr.access.mtime_ns,tag} } ;
+DoneFileInfo :
+	//
+	if ( is_rename && (hdr.flags&EBPF_F_OK) ) throw_if( fi.tag()==FileTag::Dir , "moving dir ",is_dst?"to ":"",real," not implemented yet" ) ;
+	//
+	// compute view_idx
+	size_t view_idx = Npos ;
+	if (hdr.root_id==EBPF_ROOT_ID_ABS) {
+		for( size_t i : iota(ade.views_s.size()) )
+			if (real.starts_with(ade.views_s[i].first)) { view_idx = i ; break ; }
+	} else if (hdr.root_id>=+EBPF_ROOT_ID_SRC_DIR+ade.src_dirs_s.size()) {
+		view_idx = hdr.root_id - (+EBPF_ROOT_ID_SRC_DIR+ade.src_dirs_s.size()) ;
+	}
+	//
+	// report accesses
+	auto new_access = [&]( FileLoc loc , Pdate pd , ::string&& file , AccessDigest ad , FileInfo fi ) {
+		if ( loc>FileLoc::Dep && (loc!=FileLoc::RepoRoot||!ad.read_dir) ) return ;
+		if ( loc>FileLoc::Repo                                          ) ad.write = No ;
+		//
+		_gather->new_access( pd , ::move(file) , ad , fi , Yes/*late*/ , c , ces ) ;
+	} ;
+	if (view_idx==Npos) {
+		new_access( loc , now , ::move(real) , ad , fi ) ;
+	} else {
+		::string   const& view_s = ade.views_s[view_idx].first  ;
+		::vector_s const& phys_s = ade.views_s[view_idx].second ;
+		size_t            n      = phys_s.size()                ;
+		for( size_t j : iota(n) ) {
+			FileLoc      loc2  = _phys_locs[view_idx][j]              ;
+			Pdate        now2  { New , now.val()+j }                  ;                                                                                                   // ensure access sequentiality
+			::string     file2 = phys_s[j]                            ; if (real.size()>=view_s.size()) file2 << substr_view(real,view_s.size()) ; else rm_slash(file2) ;
+			AccessDigest ad2   = ad                                   ;
+			FileInfo     fi2   = +fi && j!=n-1 ? FileInfo(file2) : fi ;         // on last lower, {file2} is same as fi and if !fi, file2 exists nowhere
+			//
+			if (j!=0  ) ad2.write    = No           ;                           // we only write to upper
+			if (j!=n-1) ad2.accesses = Access::Stat ;                           // we only read first existing file
+			/**/        new_access( loc2 , now2 , ::move(file2) , ad2 , fi2 ) ;
+			if ( +fi2 ) break ;                                                 // found file, stop lower processing
+		}
+	}
 }
 
 void AutodepEbpf::Consumer::handle_event( ThreadCtx const& ctx , EbpfEventHdr const& hdr , ::string const& path ) {
 	SWEAR( hdr.kind>=EBPF_HAS_DATA , hdr.kind ) ;
-	throw_if( hdr.kind==EBPF_PANIC , path ) ; //!                        is_dst
-	if (hdr.kind>=EBPF_2) _handle_hdr( ctx , ctx.dst_hdr , ctx.dst_path , true  ) ;
-	/**/                  _handle_hdr( ctx , hdr         , path         , false ) ;
+	throw_if( hdr.kind==EBPF_PANIC , path ) ;
+	_rp.tid = ctx.tid ; //!                                        is_dst
+	if (hdr.kind>=EBPF_2) _handle_hdr( ctx.dst_hdr , ctx.dst_path , true  ) ;
+	/**/                  _handle_hdr( hdr         , path         , false ) ;
 }
 
 // runs in the child, just before execve
@@ -183,9 +211,9 @@ int/*rc*/ AutodepEbpf::s_prepare_child(void*) {
 	return 0 ;
 }
 
-void AutodepEbpf::init(Gather& gather) {
+void AutodepEbpf::connect() {
 	for( [[maybe_unused]] int _ : iota(3) ) {
-		if (ring_buf.connect_to_daemon()) goto Connected ;
+		if (ring_buf.connect_to_daemon()) return ;
 		Child ebpfd {
 			.as_session = true
 		,	.cmd_line   = { *g_lmake_root_s+"_bin/lmake_ebpfd" , "lmake" }
@@ -200,32 +228,44 @@ void AutodepEbpf::init(Gather& gather) {
 		}
 	}
 	throw "cannot connect to nor launch daemon"s ;
-Connected :
+}
+
+void AutodepEbpf::init(Gather& gather) {
 	AutodepEnv const& ade = Record::s_autodep_env() ;
 	//
-	struct SrcInfo {
-		EbpfRootId root_id    = 0    ;
-		bool       add_uphill = true ; // if true <=> dir is not a sub-dir of another source and super must be added to its uphill dirs
+	struct RootInfo {
+		RootInfo() = default ;
+		RootInfo( NewType , bool hs                            ) : root_info{.root_id=EbpfRootId(+EBPF_ROOT_ID_REPO     ),.is_overlay=false,.has_sub=hs} {}
+		RootInfo( NewType , bool hs , size_t i , bool io=false ) : root_info{.root_id=EbpfRootId(+EBPF_ROOT_ID_SRC_DIR+i),.is_overlay=io   ,.has_sub=hs} {}
+		EbpfRootInfo root_info  = { .root_id=0 , .is_overlay=false , .has_sub=false } ;
+		bool         add_uphill = true                                                ; // if true <=> dir is not a sub-dir of another source and super must be added to its uphill dirs
 	} ;
-	size_t            n_src_dirs     = ade.src_dirs_s.size()                      ;
-	::vmap_s<SrcInfo> abs_src_dirs_s = { {ade.repo_root_s,{+EBPF_ROOT_ID_REPO}} } ; abs_src_dirs_s.reserve(1/*repo*/+n_src_dirs) ; // repo + source dirs
-	for( size_t i : iota(n_src_dirs) )
-		abs_src_dirs_s.emplace_back( mk_glb(ade.src_dirs_s[i],ade.repo_root_s) , SrcInfo{EbpfRootId(+EBPF_ROOT_ID_SRC_DIR+i)} ) ;
+	size_t             n_src_dirs  = ade.src_dirs_s.size() ;
+	::vmap_s<RootInfo> abs_roots_s ;                         abs_roots_s.reserve(1/*repo*/+n_src_dirs+ade.views_s.size()) ;
+	size_t             i           = 0                     ;
+	//                                                                                                                        has_sub
+	/**/                                                 abs_roots_s.emplace_back(             ade.repo_root_s  , RootInfo(New,true     ) ) ; // repo has at least admin dir
+	for( ::string const& sd_s         : ade.src_dirs_s ) abs_roots_s.emplace_back( mk_glb(sd_s,ade.repo_root_s) , RootInfo(New,false,i++) ) ; // first root_id are for source dirs
+	for( auto     const& [v_s,phys_s] : ade.views_s    )
+		if ( ::any_of( phys_s , [&](::string const& p_s) { return ade.file_loc(p_s).second<=FileLoc::Dep ; } ) )
+			abs_roots_s.emplace_back( mk_glb(v_s ,ade.repo_root_s) , RootInfo(New,false/*has_sub*/,i++,phys_s.size()>1/*is_overlay*/) ) ;
+	//
 	// sort by size to simplify prefix detection
-	::sort( abs_src_dirs_s , [](::pair_s<SrcInfo> const& a,::pair_s<SrcInfo> const& b) { return a.first.size()<b.first.size() ; } ) ;
+	::sort( abs_roots_s , [](::pair_s<RootInfo> const& a,::pair_s<RootInfo> const& b) { return a.first.size()<b.first.size() ; } ) ;
 	// detect if a source dir lies within another one, in which case we must not add uphill dirs as super-dir, as they lie within englobing source dir
-	for( size_t i : iota(abs_src_dirs_s.size()) )
+	for( size_t i : iota(abs_roots_s.size()) )
 		for( size_t j : iota(i) )
-			if (abs_src_dirs_s[i].first.starts_with(abs_src_dirs_s[j].first)) {                                                 // i lies within j, disable uphill dirs for i
-				abs_src_dirs_s[i].second.add_uphill = false ;
-				break ;
+			if (abs_roots_s[i].first.starts_with(abs_roots_s[j].first)) {                                                                     // i lies within j, disable uphill dirs for i
+				abs_roots_s[j].second.root_info.has_sub = true  ;
+				abs_roots_s[i].second.add_uphill        = false ;
 			}
 	//
+	ring_buf.consumer.init(gather) ;
 	//
 	ring_buf.readdir_ok = ade.readdir_ok ;
 	ring_buf.init() ;
-	ring_buf.consumer.init(gather) ;
-	/**/                                          RingBufBase::s_add_root( +EBPF_ROOT_ID_EXTERN , ade.repo_root_s+PrivateAdminDirS                 ) ;
-	/**/                                          RingBufBase::s_add_root( +EBPF_ROOT_ID_EXTERN , ade.tmp_dir_s                                    ) ;
-	for( auto const& [sd_s,si] : abs_src_dirs_s ) RingBufBase::s_add_root( si.root_id           , sd_s                             , si.add_uphill ) ;
+	EbpfRootInfo ext_root_info { .root_id=+EBPF_ROOT_ID_EXTERN , .is_overlay=false , .has_sub=false } ;
+	/**/                                       RingBufBase::s_add_root( ext_root_info , ade.repo_root_s+PrivateAdminDirS , false         ) ;
+	/**/                                       RingBufBase::s_add_root( ext_root_info , ade.tmp_dir_s                    , false         ) ;  // if within repo
+	for( auto const& [sd_s,ri] : abs_roots_s ) RingBufBase::s_add_root( ri.root_info  , sd_s                             , ri.add_uphill ) ;
 }

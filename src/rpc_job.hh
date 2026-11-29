@@ -839,11 +839,12 @@ struct JobSpace {
 	void enter(
 		::vector_s&              /*out  */ accesses
 	,	::string  &              /*.    */ repo_root_s
+	,	::string  &              /*.    */ lmake_root_s
 	,	::vector<UserTraceEntry>&/*inout*/
 	,	SmallId
 	,	::string   const&                  phy_lmake_root_s
 	,	::string   const&                  phy_repo_root_s
-	,	::string   const&                  phy_tmp_dir_s    , bool keep_tmp
+	,	::string   const&                  phy_tmp_dir_s , bool keep_tmp
 	,	ChrootInfo const&                  chroot_info
 	,	::string   const&                  sub_repo_s
 	,	::vector_s const&                  src_dirs_s
@@ -970,18 +971,19 @@ struct JobStartRpcReply {                                      // NOLINT(clang-a
 	void mk_canon( ::string const& phy_repo_root_s ) ;
 	void enter   (
 		::vector_s&              /*out  */ accesses
-	,	::string  &              /*.    */ repo_dir_s
+	,	::string  &              /*.    */ repo_root_s
+	,	::string  &              /*.    */ lmake_root_s
 	,	::vector<UserTraceEntry>&/*inout*/
 	,	::string const&                    phy_repo_root_s
 	,	::string const&                    phy_tmp_dir_s
-	,	::string const&                    dflt_lmake_root_s
+	,	::string const&                    fast_report_pipe = {}
 	) ;
-	void update_val      ( ::string&/*inout*/ v       , ::string const& phy_repo_root_s , ::string const& phy_tmp_dir_s , SeqId=0 ) const ;
-	void update_env      ( ::vmap_ss&/*out*/  dyn_env , ::string const& phy_repo_root_s , ::string const& phy_tmp_dir_s , SeqId=0 )       ;
-	void exit            (                                                                                                        )       ;
-	void cache_cleanup   (                                                                                                        )       ;
-	void chk             ( bool for_cache=false                                                                                   ) const ;
-	void mk_lmake_version(                                                                                                        )       ;
+	void update_val      ( ::string &/*inout*/ v       , ::string const& phy_repo_root_s , ::string const& phy_tmp_dir_s , SeqId=0 ) const ;
+	void update_env      ( ::vmap_ss&/*out  */ dyn_env , ::string const& phy_repo_root_s , ::string const& phy_tmp_dir_s , SeqId=0 )       ;
+	void exit            (                                                                                                         )       ;
+	void cache_cleanup   (                                                                                                         )       ;
+	void chk             ( bool for_cache=false                                                                                    ) const ;
+	void mk_lmake_version(                                                                                                         )       ;
 	// data
 	// START_OF_VERSIONING REPO CACHE
 	AutodepEnv                              autodep_env      ;

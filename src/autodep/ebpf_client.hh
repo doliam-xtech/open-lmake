@@ -36,14 +36,14 @@ namespace EbpfDaemon {
 	inline std::string get_sock_name(                      ) { return get_file_name("sock") ; }
 
 	struct RingBufBase {
-		static void s_start_job(                                                        ) ;     // called by top level job thread
-		static void s_add_root ( EbpfRootId , std::string const& , bool add_uphill=true ) ;     // called from tracer
+		static void s_start_job(                                                     ) ; // called by top level job thread
+		static void s_add_root ( EbpfRootInfo , std::string const& , bool add_uphill ) ; // called from tracer
 		// statics
 		std::string s_mk_path(std::string_view) ;
 	public :
 		// cxtors & co
 		RingBufBase(                  ) = default ;
-		RingBufBase(RingBufBase const&) = delete  ;                                             // not copyable (move may be implemented by taking care of fd's)
+		RingBufBase(RingBufBase const&) = delete  ;                                                     // not copyable (move may be implemented by taking care of fd's)
 		RingBufBase( EbpfJobId jid , int rbfd ) : job_id{jid} , _ring_buf_fd{rbfd} { init() ; }
 		~RingBufBase() ;
 		void init() ;
@@ -135,8 +135,8 @@ namespace EbpfDaemon {
 			switch (hdr.kind) {
 				case EBPF_JOB_END    :
 				case EBPF_PROC_END   :
-				case EBPF_THREAD_END : if (!_ctxs.erase(hdr.key)   ) throw "double thread end"s ;  break ;
-				default              : if (hdr.flags&EBPF_F_STOPPED) _to_wake_up.insert(ctx.pid) ;                             // restart if not ended
+				case EBPF_THREAD_END : if (!_ctxs.erase(hdr.key)) throw "double thread end"s ;  break ;
+				default              : if (hdr.flags&EBPF_F_STOP) _to_wake_up.insert(ctx.pid) ;                                // restart if not ended
 			}
 			if ( !_to_wake_up.empty() && ring__avail_data_size(ring_buffer__ring(_ring_buf,0/*idx*/))<EBPF_RING_BUF_MARGIN ) { // restart stopped processes when queue level is low enough
 				for( pid_t pid : _to_wake_up ) kill( pid , SIGCONT ) ;

@@ -16,22 +16,23 @@ struct AutodepEbpf {
 	struct Consumer {
 		// cxtors & co
 		void init(Gather&) ;
+		// accesses
 		// services
 		void handle_event( EbpfDaemon::ThreadCtx const& , EbpfEventHdr const& , ::string const& file ) ;
 	private :
-		void                      _handle_hdr( EbpfDaemon::ThreadCtx const& , EbpfEventHdr const& , ::string const& file , bool is_dst ) ;
-		::pair_s<bool/*in_repo*/> _mk_real   ( EbpfDaemon::ThreadCtx const& , EbpfEventHdr const& , ::string const& file               ) ;
-		Disk::FileInfo            _mk_info   (                                EbpfEventHdr const& , ::string const& file               ) ;
+		void _handle_hdr( EbpfEventHdr const& , ::string const& file , bool is_dst ) ;
 		// data
-		Gather*     _gather = nullptr ;
-		RealPathEnv _rpe    ;
-		RealPath    _rp     ;
+		Gather*                     _gather    = nullptr ;
+		RealPath                    _rp        ;
+		::vector<FileLoc>           _locs      ; // indexed by root_id
+		::vector<::vector<FileLoc>> _phys_locs ; // indexed as ade.views_s
 	} ;
-	static int/*rc*/ s_prepare_child(void*) ; // must be called from child
+	static int/*rc*/ s_prepare_child(void*) ;    // must be called from child
 	// cxtors & co
 	AutodepEbpf() = default ;
 	AutodepEbpf(Gather& g) { init(g) ; }
-	void init(Gather&) ;
+	void connect(       ) ;
+	void init   (Gather&) ;
 	bool operator+() const { return +ring_buf ; }
 	// accesses
 	Fd epoll_fd() const { return ring_buf.epoll_fd ; }

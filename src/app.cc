@@ -79,7 +79,8 @@ bool/*read_only*/ app_init(AppInitAction const& action) {
 	t_thread_key = '=' ;                                                                                      // we are the main thread
 	//
 	::set_terminate(_terminate) ;
-	for( int sig : iota(1,NSIG) ) if (is_sig_sync(sig)) set_sig_handler<_crash_handler>(sig) ;                // catch all synchronous signals so as to generate a backtrace
+	for( int sig : iota(1,NSIG) ) if (is_sig_sync(sig)) set_sig_handler<_crash_handler>(sig    ) ;            // catch all synchronous signals so as to generate a backtrace
+	/**/                                                set_sig_handler<SIG_DFL       >(SIGCHLD) ;            // in case it is ignored as inherited from parent
 	//
 	bool     read_only = false     ;                                                                          // unless proven read-only, assume we can write traces
 	::string exe_path  = get_exe() ;

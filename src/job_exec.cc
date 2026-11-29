@@ -59,7 +59,8 @@ JobStartRpcReply get_start_info() {
 		if (+e) exit(Rc::Fail,"while connecting to server : ",e             ) ;                         // this may be a server config problem, better to report if verbose
 		else    exit(Rc::Fail,"cannot connect to server at ",g_service_start) ;                         // .
 	}
-	res.autodep_env.fqdn = ::move(fqdn_) ;                                                              // call fqdn() before potential chroot in g_start_info.enter()
+	res.autodep_env.fqdn = ::move(fqdn_)            ;                                                   // call fqdn() before potential chroot in g_start_info.enter()
+	res.method           = mk_supported(res.method) ;
 	g_user_trace->emplace_back( New/*date*/ , Comment::StartInfo , CommentExt::Reply ) ;
 	trace(res) ;
 	return res ;
@@ -182,7 +183,6 @@ Crc mk_targets_crc(::vmap_s<TargetDigest> const& targets) {
 int main( int argc , char* argv[] ) {
 	Pdate    start_overhead { New }        ;
 	SeqId    trace_id       = 0/*garbage*/ ;
-	::string chroot_tag     ;
 	uint64_t upload_key     = 0            ; // key used to identify temporary data uploaded to the cache
 	Crc      targets_crc    ;
 	//
@@ -266,25 +266,42 @@ int main( int argc , char* argv[] ) {
 		//
 		::vector_s enter_accesses ;
 		::string   repo_root_s    ;
-		if ( +g_start_info.chroot_info.dir_s && g_start_info.chroot_info.dir_s!="/" ) {
-			chroot_tag = base_name(g_start_info.chroot_info.dir_s) ;
-			if ( size_t pos=chroot_tag.find('.') ; pos!=Npos ) chroot_tag.resize(pos) ;
-			else                                               rm_slash(chroot_tag)   ;
-		}
+		if (!g_start_info.phy_lmake_root_s) g_start_info.phy_lmake_root_s = *g_lmake_root_s ;
+		//
+		g_gather.as_session    = true                           ;
+		g_gather.ddate_prec    = g_start_info.ddate_prec        ;
+		g_gather.job           = g_job                          ;
+		g_gather.kill_sigs     = ::move(g_start_info.kill_sigs) ;
+		g_gather.live_out      = g_start_info.live_out          ;
+		g_gather.method        = g_start_info.method            ;                                                                        // must precede g_gather.pre_enter()
+		g_gather.network_delay = g_start_info.network_delay     ;
+		g_gather.nice          = g_start_info.nice              ;
+		g_gather.rule          = g_start_info.rule              ;
+		g_gather.seq_id        = g_seq_id                       ;
+		g_gather.service_mngt  = g_service_mngt                 ;
+		g_gather.timeout       = g_start_info.timeout           ;
+		g_gather.user_trace    = g_user_trace                   ;
 		try {
+			g_gather.pre_enter() ;
 			g_start_info.enter(
-				/*out*/  enter_accesses
-			,	/*.  */  repo_root_s
+				/*out  */enter_accesses
+			,	/*.    */repo_root_s
+			,	/*out  */g_gather.lmake_root_s
 			,	/*inout*/*g_user_trace
 			,	         g_phy_repo_root_s
 			,	         end_report.phy_tmp_dir_s
-			,	         *g_lmake_root_s
+			,	         cat(PrivateAdminDirS,"fast_reports/",g_seq_id)
 			) ;
+			g_start_info.update_env( /*out*/end_report.dyn_env , g_phy_repo_root_s , end_report.phy_tmp_dir_s , g_seq_id ) ;
+			trace("entered",g_gather.autodep_env) ;
 		} catch (::string const& e) {
 			end_report.msg_stderr.msg << add_nl<<e ;
 			goto End ;
 		}
-		{	RealPath real_path { g_start_info.autodep_env } ;
+		g_gather.autodep_env = ::move(g_start_info.autodep_env)       ;                                                                  // autodep_env is only ready after enter
+		g_gather.cmd_line    =        cmd_line(repo_root_s)           ;                                                                  // can only be set once repo_root_s is known
+		g_gather.env         = new ::map_ss{mk_map(g_start_info.env)} ;                                                                  // ensure long enough lifetime
+		{	RealPath real_path { g_gather.autodep_env } ;
 			for( ::string& d_s : enter_accesses ) {
 				RealPath::SolveReport sr = real_path.solve(no_slash(::move(d_s)),true/*no_follow*/) ;
 				for( ::string& l : sr.lnks ) {
@@ -296,31 +313,7 @@ int main( int argc , char* argv[] ) {
 					g_gather.new_access( washed , ::move(sr.real) , {.accesses=Access::Lnk} , fi , Comment::mount , CommentExt::Read ) ;
 				}
 			}
-			g_start_info.update_env( /*out*/end_report.dyn_env , g_phy_repo_root_s , end_report.phy_tmp_dir_s , g_seq_id ) ;
 		}
-		end_report.os_info                        = get_os_info()                                              ;                         // get_os_info() must be called after enter()
-		g_start_info.autodep_env.fast_report_pipe = cat(repo_root_s,PrivateAdminDirS,"fast_reports/",g_seq_id) ;                         // fast_report_pipe is a pipe and only works locally
-		g_start_info.autodep_env.views_s          = g_start_info.job_space.flat_phys_s()                       ;
-		g_start_info.method                       = mk_supported(g_start_info.method)                          ;
-		trace("prepared",g_start_info.autodep_env) ;
-		//
-		::map_ss cmd_env     = mk_map(g_start_info.env) ;
-		g_gather.as_session    =        true                           ;
-		g_gather.autodep_env   = ::move(g_start_info.autodep_env     ) ;
-		g_gather.ddate_prec    =        g_start_info.ddate_prec        ;
-		g_gather.env           =        &cmd_env                       ;
-		g_gather.job           =        g_job                          ;
-		g_gather.kill_sigs     = ::move(g_start_info.kill_sigs       ) ;
-		g_gather.live_out      =        g_start_info.live_out          ;
-		g_gather.lmake_root_s  =        g_start_info.phy_lmake_root_s  ;
-		g_gather.method        =        g_start_info.method            ;
-		g_gather.network_delay =        g_start_info.network_delay     ;
-		g_gather.nice          =        g_start_info.nice              ;
-		g_gather.rule          =        g_start_info.rule              ;
-		g_gather.seq_id        =        g_seq_id                       ;
-		g_gather.service_mngt  =        g_service_mngt                 ;
-		g_gather.timeout       =        g_start_info.timeout           ;
-		g_gather.user_trace    =        g_user_trace                   ;
 		//
 		if (!g_start_info.method)                                                                 // if no autodep, consider all static deps are fully accessed as we have no precise report
 			for( auto& [d,dd_edf] : g_start_info.deps ) if (dd_edf.first.dflags[Dflag::Static]) {
@@ -360,7 +353,6 @@ int main( int argc , char* argv[] ) {
 			g_gather.new_access( washed , ::copy(g_start_info.stdout) , {.write=Yes} , DepInfo() , Yes/*late*/ , Comment::Stdout ) ;                         // writing to stdout last for the whole job
 			g_gather.child_stdout.no_std() ;
 		}
-		g_gather.cmd_line = cmd_line(repo_root_s) ;
 		Status status ;
 		try { //!    vvvvvvvvvvvvvvvvvvvvv
 			status = g_gather.exec_child() ;
@@ -408,7 +400,7 @@ int main( int argc , char* argv[] ) {
 			g_user_trace->emplace_back( New/*date*/ , Comment::UploadedToCache , ces , cat(g_start_info.zlvl) ) ;
 		}
 		//
-		if (+g_start_info.autodep_env.file_sync) {                                                                                  // fast path : avoid listing targets & guards if !file_sync
+		if (+g_gather.autodep_env.file_sync) {                                                                                      // fast path : avoid listing targets & guards if !file_sync
 			for( auto const& [t,_] : digest.targets  ) sync_guard.change(t) ;
 			for( auto const&  f    : g_gather.guards ) sync_guard.change(f) ;
 		}
@@ -439,9 +431,15 @@ int main( int argc , char* argv[] ) {
 	}
 End :
 	{	Trace trace("end",end_report.digest) ;
-		end_report.digest.chroot_tag     = chroot_tag             ;
+		if ( +g_start_info.chroot_info.dir_s && g_start_info.chroot_info.dir_s!="/" ) {
+			::string& chroot_tag = end_report.digest.chroot_tag ;
+			chroot_tag = base_name(g_start_info.chroot_info.dir_s) ;
+			if ( size_t pos=chroot_tag.find('.') ; pos!=Npos ) chroot_tag.resize(pos) ;
+			else                                               rm_slash(chroot_tag)   ;
+		}
 		end_report.digest.has_msg_stderr = +end_report.msg_stderr ;
 		end_report.method                = g_start_info.method    ;
+		end_report.os_info               = get_os_info()          ;                                                                   // get_os_info() must be called after enter()
 		try {
 			ClientSockFd fd           { g_service_end } ;
 			Pdate        end_overhead { New           } ;

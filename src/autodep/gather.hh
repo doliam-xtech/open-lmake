@@ -157,6 +157,7 @@ public :
 		try { OMsgBuf(jerr).send(fd,{}/*key*/) ; } catch (::string const&) {}                 // dont care if we cannot report the reply to job
 	}
 	//
+	void   pre_enter      (                                                  ) ;
 	Status exec_child     (                                                  ) ;
 	Digest analyze        ( Status status=Status::New , bool do_upload=false ) ;              // status==New means job is not done
 	void   drain_heartbeat(                                                  ) ;

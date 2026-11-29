@@ -89,12 +89,12 @@ private :
 	size_t _find_src_idx(::string const& real) const ;
 	// data
 public :
-	pid_t tid = 0 ;
+	pid_t              tid = 0       ;
+	RealPathEnv const* env = nullptr ;
 private :
-	RealPathEnv const* _env            = nullptr ;
 	::vector_s         _abs_src_dirs_s ;                              // this is an absolute version of src_dirs
-	size_t             _repo_root_sz   = 0       ;
+	size_t             _repo_root_sz   = 0 ;
 	::string           _cwd            ;
-	pid_t              _cwd_pid        = 0       ;                    // pid for which _cwd is valid if tid==0
+	pid_t              _cwd_pid        = 0 ;                          // pid for which _cwd is valid if tid==0
 	SyncGuard          _nfs_guard      ;
 } ;
