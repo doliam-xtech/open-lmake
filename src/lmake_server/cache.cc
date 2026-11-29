@@ -108,7 +108,7 @@ namespace Cache {
 		//
 		::string       rf               = run_file( job_str_id.is_name()?job_str_id.name:job->unique_name() , reply.key , reply.key_is_last ) ;
 		SyncGuard      cache_sync_guard { _server_file_sync                                                         }                         ;
-		SyncGuard      repo_sync_guard  { g_config->file_sync                                                       }                         ;
+		SyncGuard      repo_sync_guard  { g_config->server_file_sync                                                }                         ;
 		AcFd           download_fd      { {_dir_fd,rf+"-data"} , {.sync_guard=&cache_sync_guard}                    }                         ; // open as soon as possible as entry could disappear
 		AcFd           info_fd          { {_dir_fd,rf+"-info"} , {.sync_guard=&cache_sync_guard}                    }                         ; // .
 		DownloadDigest res              { .hit_info=reply.hit_info , .job_info=deserialize<JobInfo>(info_fd.read()) }                         ;
