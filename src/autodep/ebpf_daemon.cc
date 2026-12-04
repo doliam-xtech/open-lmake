@@ -25,6 +25,7 @@
 #include <linux/io_uring.h>
 #include <linux/openat2.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/epoll.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -33,11 +34,13 @@
 #include <sys/un.h>
 #include <sys/vfs.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include <utime.h>
 
 #include <cerrno>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 
@@ -55,11 +58,11 @@
 #include <vector>
 
 #include "sys_config.h"
+#include "src/version.hh"
 
 #include "syscall_tab.h"
 
 #include "ebpf_client.hh"
-#include "ebpf_utils.hh"
 
 #include "ebpf_event.h"
 #include "src/autodep/ebpf.skel.h" // must follow ebpf_event.h, auto-generated, so must be located explicitly
@@ -103,6 +106,46 @@ template<::integral I,I DfltVal> consteval I _macro_val_str(const char* n_str) {
 }
 #define _MACRO_VAL_STR(x         ) #x                                                         // indirect macro to ensure we get the defined value when arg to MACRO_VAL is a defined macro
 #define MACRO_VAL(     macro,dflt) _macro_val_str<decltype(dflt),dflt>(_MACRO_VAL_STR(macro))
+
+//
+// logging
+//
+
+static int _get_log_fd() {
+	static int s_log_fd = -1 ;
+	if (s_log_fd<0) {
+		s_log_fd = ::open( EbpfDaemon::get_file_name("log").c_str() , O_WRONLY|O_APPEND|O_CREAT , 0020/*mode*/ ) ;
+		if (s_log_fd<0) {
+			fprintf(stderr,"cannot open log file : %s\n",::strerror(errno)) ;
+			exit(2) ;
+		}
+	}
+	return s_log_fd ;
+}
+
+void vlog( bool with_errno , bool with_nl , const char* fmt , va_list ap ) {
+	static constexpr size_t N = 1024 ; // buf size
+	int     en        = errno ;
+	timeval now_tv    ;         ::gettimeofday(&now_tv,nullptr/*timezone*/)        ;
+	tm      now_tm    ;         ::localtime_r(&now_tv.tv_sec,&now_tm)              ;
+	char    now_s[32] ;         ::strftime(now_s,sizeof(now_s),"%H:%M:%S",&now_tm) ;
+	char    buf  [N ] ;
+	size_t  i         = 0     ;
+	//
+	/**/              i += ::snprintf ( buf+i , N-i , "lmake_ebpfd %s.%03d : ",now_s,int(now_tv.tv_usec/1000) ) ; if (i>=N) return ;
+	/**/              i += ::vsnprintf( buf+i , N-i , fmt                     ,ap                             ) ; if (i>=N) return ;
+	if (with_errno) { i += ::snprintf ( buf+i , N-i , " : %s"                 ,::strerror(en)                 ) ; if (i>=N) return ; }
+	if (with_nl   ) { i += ::snprintf ( buf+i , N-i , "\n"                                                    ) ; if (i>=N) return ; }
+	ssize_t cnt = ::write( _get_log_fd() , buf , i ) ; (void)cnt ;
+}
+
+void reset_log() {
+	int rc = ::ftruncate( _get_log_fd() , 0/*length*/ ) ; (void)rc ;
+}
+
+//                                                                                   with_errno with_nl
+inline void log      ( const char* fmt , ... ) { va_list ap ; va_start(ap,fmt) ; vlog( false   , true , fmt , ap ) ; va_end(ap) ; }
+inline void log_errno( const char* fmt , ... ) { va_list ap ; va_start(ap,fmt) ; vlog( true    , true , fmt , ap ) ; va_end(ap) ; }
 
 // each running job needs a few fds (connection, ring buffer, dirs of interest), so the default limit would be reached with a few hundreds of jobs
 static void _raise_limits() {
@@ -189,7 +232,7 @@ static void _ebpf_init(struct ebpf* skel) {
 		for( uint32_t nr=0 ; nr<NSyscalls ; nr++ )
 			skel->rodata->Syscalls[is_32][nr] = Syscalls[is_32][nr] ;
 	// mrkr
-	skel->rodata->Mrkr = g_mrkr ;
+	skel->rodata->Version = Version::Ebpf ;
 }
 
 //
@@ -374,10 +417,10 @@ int main( int argc , char* argv[] ) {
 			int events_sz = events.size() ;
 			for( int i=0 ; i<n_events ; i++ ) {
 				::epoll_event const& event = events[i] ;
-				if (event.data.fd==master_fd) {
-					int           job_fd      = ::accept4( master_fd , nullptr/*addr*/ , nullptr/*addrlen*/ , SOCK_CLOEXEC ) ;
-					::pair        it_inserted = jobs.try_emplace(job_fd)                                                     ; if (!it_inserted.second) throw "cannot insert job in book-keeping"s ;
-					Job&          job         = it_inserted.first->second                                                    ;
+				if (event.data.fd==master_fd) {   
+					int           job_fd      =    ::accept4( master_fd , nullptr/*addr*/ , nullptr/*addrlen*/ , SOCK_CLOEXEC ) ;
+					::pair        it_inserted =    jobs.try_emplace(job_fd)                                                     ; if (!it_inserted.second) throw "cannot insert job in book-keeping"s ;
+					Job&          job         =    it_inserted.first->second                                                    ;
 					::epoll_event e           { .events=EPOLLIN , .data{.fd=job_fd} }                                        ;
 					if (::epoll_ctl( ep_fd , EPOLL_CTL_ADD , job_fd , &e )!=0) throw "cannot add new job to epoll"s ;
 					job.send_reply(job_fd) ;

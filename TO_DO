@@ -76,7 +76,6 @@ X gather stdout/stderr from running job_exec when lshow -o/-e
 * ROBUSTNESS & MAINTENABILITY (fragile/difficult to read or maintain as long as not implemented)
 ****************************************************************************************************
 
-* use standard version to manage ebpf
 * unify ebpf syscall list and syscall table for ptrace/seccomp
 * ensure SGE job are actually removed from queue when job is done
 	- and call qdel if not
@@ -155,7 +154,6 @@ X gather stdout/stderr from running job_exec when lshow -o/-e
 * FEATURES (not implemented and can work without)
 ****************************************************************************************************
 
-* implement dir rename in ebpf
 * provide explicit disable/enable of autodep
 	- provide a clean semantic : disable for current thread and processed forked by it
 	- easy with ebpf

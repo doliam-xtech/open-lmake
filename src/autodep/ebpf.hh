@@ -19,15 +19,13 @@ struct AutodepEbpf {
 		// accesses
 		// services
 		void handle_event( EbpfDaemon::ThreadCtx const& , EbpfEventHdr const& , ::string const& file ) ;
-	private :
-		void _handle_hdr( EbpfEventHdr const& , ::string const& file , bool is_dst ) ;
 		// data
-		Gather*                     _gather    = nullptr ;
-		RealPath                    _rp        ;
-		::vector<FileLoc>           _locs      ; // indexed by root_id
-		::vector<::vector<FileLoc>> _phys_locs ; // indexed as ade.views_s
+		Gather*                     gather    = nullptr ;
+		RealPath                    rp        ;
+		::vector<FileLoc>           locs      ; // indexed by root_id
+		::vector<::vector<FileLoc>> phys_locs ; // indexed as ade.views_s
 	} ;
-	static int/*rc*/ s_prepare_child(void*) ;    // must be called from child
+	static int/*rc*/ s_prepare_child(void*) ;   // must be called from child
 	// cxtors & co
 	AutodepEbpf() = default ;
 	AutodepEbpf(Gather& g) { init(g) ; }

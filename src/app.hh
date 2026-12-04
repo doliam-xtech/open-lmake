@@ -8,6 +8,7 @@
 #include "disk.hh"
 #include "trace.hh"
 #include "version.hh"
+#include "sys_config.h"
 
 extern StaticUniqPtr<::string> g_startup_dir_s ; // relative to g_repo_root_s, includes final /,  dir from which command was launched
 extern StaticUniqPtr<::string> g_repo_root_s   ; // absolute                 , root of repository
@@ -38,7 +39,15 @@ inline ::string git_clean_msg() {
 }
 
 inline ::string version_help_str() {
-	return cat("version ",Version::Major,'.',Version::Tag," (cache:",Version::Cache,",job:",Version::Job,",repo:",Version::Repo,')') ;
+	::string res = cat("version ",Version::Major,'.',Version::Tag," (") ;
+	res <<      "cache:"<<Version::Cache ;
+	res << ','<<"job:"  <<Version::Job   ;
+	res << ','<<"repo:" <<Version::Repo  ;
+	#if HAS_EBPF
+		res << ','<<"ebpf:"<<Version::Ebpf ;
+	#endif
+	res << ')' ;
+	return res ;
 }
 
 

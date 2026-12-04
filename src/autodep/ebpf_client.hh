@@ -30,8 +30,6 @@ namespace EbpfDaemon {
 	static constexpr int  NTrials   = 3                 ; // number of times to try to launch daemon before giving up
 	static constexpr char SockDir[] = "/run/open-lmake" ;
 
-	extern uint64_t const g_mrkr ;
-
 	/**/   std::string get_file_name(std::string const& sfx) ;
 	inline std::string get_sock_name(                      ) { return get_file_name("sock") ; }
 

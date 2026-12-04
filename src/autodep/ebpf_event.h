@@ -28,9 +28,11 @@
 	#include <sys/stat.h>
 #endif
 
+// START_OF_VERSIONING EBPF
 typedef uint16_t EbpfJobId  ;
 typedef uint16_t EbpfRootId ;
 typedef uint16_t EbpfFlags  ;
+// END_OF_VERSIONING
 
 #define EBPF_RING_BUF_SZ     (1<<22)               // must be a power of 2 at least 4096
 #define EBPF_RING_BUF_MARGIN (EBPF_RING_BUF_SZ>>2) // stop jobs when available room is below margin, restart them available data is below margin
@@ -191,12 +193,15 @@ enum EbpfSyscallKind {
 ,	EBPF_SC_HAS_DST = EBPF_SC_LINK // >=EBPF_SC_HAS_DST means syscall manages a source and a dest (previously sent with EBPF_DST)
 } ;
 
+// START_OF_VERSIONING EBPF
 #define EBPF_MAGIC_FD -200
+// END_OF_VERSIONING
 
 #ifdef __cplusplus
 	static_assert( EBPF_MAGIC_FD<-1 && EBPF_MAGIC_FD!=AT_FDCWD ) ; // check MAGIC_FD can be distingued with no ambiguity
 #endif
 
+// START_OF_VERSIONING EBPF
 typedef enum {
 	EBPF_MAGIC_REGISTER // from tracer : register as job tracer
 ,	EBPF_MAGIC_ROOT     // from tracer : add a root dir to job
@@ -204,7 +209,9 @@ typedef enum {
 ,	EBPF_MAGIC_DISABLE  // from tracee : temporarily disable tracking
 ,	EBPF_MAGIC_ENABLE   // from tracee : re-enable tracking
 } EbpfMagicProc ;
+// END_OF_VERSIONING
 
+// START_OF_VERSIONING EBPF
 typedef enum {
 	EBPF_ROOT_ID_UNKNOWN                    // not reported
 ,	EBPF_ROOT_ID_EXTERN                     // .
@@ -222,9 +229,11 @@ typedef struct {
 	bool       is_overlay ;                 // stop in case of access requiring file probe to list lowers
 	bool       has_sub    ;                 // if true<= there is a sub-root
 } EbpfRootInfo ;
+// END_OF_VERSIONING
 
+// START_OF_VERSIONING EBPF
 typedef struct {
-	uint64_t   mrkr           ;              // ensure job_exec speaks to the right filter
+	uint64_t   version        ;              // ensure job_exec speaks to the right filter
 	EbpfJobId  job_id         ;
 	bool       readdir_ok     ;
 } EbpfMagicReqRegister ;
@@ -241,7 +250,9 @@ typedef struct {
 	} ;
 } EbpfMagicReq ;
 #define EBPF_MAGIC_VAL 0x8dd43d14b87366f0ULL // any random number
+// END_OF_VERSIONING
 
+// START_OF_VERSIONING EBPF
 typedef enum {
 	EBPF_NONE
 	// process tracking
@@ -271,7 +282,9 @@ typedef enum {
 ,	EBPF_SYSCALL  = EBPF_NOP   // >=EBPF_SYSCALL  means a syscall or io_uring request has been executed
 ,	EBPF_2        = EBPF_LINK  // >=EBPF_2        means a syscall or io_uring request has 2 files
 } EbpfEventKind ;
+// END_OF_VERSIONING
 
+// START_OF_VERSIONING EBPF
 typedef enum {
 	EBPF_FILE_NONE    // no info          (not emitted)
 ,	EBPF_FILE_UNKNOWN // file is not resolved
@@ -282,22 +295,27 @@ typedef enum {
 ,	EBPF_FILE_REG     // file is a regular, not executable
 ,	EBPF_FILE_EXE     // file is regular, executable
 } EbpfFileKind ;
+// END_OF_VERSIONING
 
+// START_OF_VERSIONING EBPF
 typedef enum {
-	EBPF_F_STOP = 1<<0                                                                   // thread was stopped and must be continued by userland after analysis
+	EBPF_F_STOP      = 1<<0                                             // thread was stopped and must be continued by userland after analysis
 	// only for accesses
-,	EBPF_F_CANON     = 1<<1                                                              // file is canonic
-,	EBPF_F_DEP_LNK   = 1<<2                                                              // access dep as readlink
-,	EBPF_F_DEP_REG   = 1<<3                                                              // access dep as open
-,	EBPF_F_DEP_STAT  = 1<<4                                                              // sense dep existence
-,	EBPF_F_NO_FOLLOW = 1<<5                                                              // only for EBPF_FILE_UNKNOWN, trailing symlink is not followed
-,	EBPF_F_OK        = 1<<6
-,	EBPF_F_SEEN_LNK  = 1<<7                                                              // a symlink has been followed during path resolution
+,	EBPF_F_CANON     = 1<<1                                             // file is canonic
+,	EBPF_F_CREAT     = 1<<2                                             // file has been created (possibly in upper only in case of overlay)
+,	EBPF_F_DEP_LNK   = 1<<3                                             // access dep as readlink
+,	EBPF_F_DEP_REG   = 1<<4                                             // access dep as open
+,	EBPF_F_DEP_STAT  = 1<<5                                             // sense dep existence
+,	EBPF_F_NO_FOLLOW = 1<<6                                             // only for EBPF_FILE_UNKNOWN, trailing symlink is not followed
+,	EBPF_F_OK        = 1<<7
+,	EBPF_F_SEEN_LNK  = 1<<8                                             // a symlink has been followed during path resolution
 	// aliases
-,	EBPF_F_DEP_ALL      = EBPF_F_DEP_LNK|EBPF_F_DEP_REG|EBPF_F_DEP_STAT                  // access all aspects of dep, such as with stat
+,	EBPF_F_DEP_ALL      = EBPF_F_DEP_LNK|EBPF_F_DEP_REG|EBPF_F_DEP_STAT // access all aspects of dep, such as with stat
 ,	EBPF_F_SYSCALL_WIDE = EBPF_F_STOP   |EBPF_F_OK     |EBPF_F_SEEN_LNK
 } EbpfFlag ;
+// END_OF_VERSIONING
 
+// START_OF_VERSIONING EBPF
 typedef struct {
 	pid_t pid ;                              // pid in current namespace
 	pid_t tid ;                              // tid in current namespace
@@ -323,6 +341,7 @@ typedef struct {
 	EbpfEventHdr hdr                       ;
 	char         data[PATH_MAX+NAME_MAX+1] ; // we must take some margin to please verifier when assembling components
 } EbpfEvent ;
+// END_OF_VERSIONING
 
 static inline bool _open_dir      (int flags) { return  (flags&O_DIRECTORY) || (  (flags&O_TMPFILE)                                ) ; }
 static inline bool _open_no_follow(int flags) { return  (flags&O_NOFOLLOW ) || (  (flags&O_CREAT  ) && (flags&O_EXCL)              ) ; }

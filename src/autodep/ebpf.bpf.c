@@ -80,7 +80,7 @@ char LICENSE[] SEC("license") = "GPL" ; // required to use GPL-only helpers
 #define HAS_STAMPS bpf_core_enum_value_exists(enum bpf_func_id,BPF_FUNC_ktime_get_tai_ns)
 
 // intitialized at startup by daemon
-const volatile uint64_t    Mrkr                             = 0       ; // a marker to ensure jobs connect to the right filter
+const volatile uint64_t    Version                          = 0       ; // to ensure jobs connect to the right filter
 const volatile EbpfScEntry Syscalls[(1+HAS_32)][N_SYSCALLS] = {{0}}   ; // 0 if syscall is not tracked
 const volatile uint32_t    NJobs                            = N_JOBS  ;
 const volatile uint32_t    NRoots                           = N_ROOTS ;
@@ -269,10 +269,7 @@ static __always_inline void _handle_err( EbpfEvent* ev , int rc , bool expect_ex
 	bool update_file = ev->hdr.file_kind==EBPF_FILE_UNKNOWN && ev->hdr.kind<EBPF_2 ;            // if 2-file, dont know to which file error applies
 	// some errors tell us info on file
 	switch (rc) {
-		case   -EBADF        :
-		case   -ENOENT       :
-		case   -ENOSPC       :
-		case   -ENOTDIR      : if (update_file) ev->hdr.file_kind = EBPF_FILE_NO_FILE ; break ;
+		case   -ENOENT       : if (update_file) ev->hdr.file_kind = EBPF_FILE_NO_FILE ; break ;
 		case   -EISDIR       : if (update_file) ev->hdr.file_kind = EBPF_FILE_DIR     ; break ;
 		case   -EBUSY        :
 		case   -EEXIST       :
@@ -281,12 +278,14 @@ static __always_inline void _handle_err( EbpfEvent* ev , int rc , bool expect_ex
 		case   -ENOEXEC      :
 		case   -EOVERFLOW    :
 		case   -ETXTBSY      : if (update_file) ev->hdr.file_kind = EBPF_FILE_EXIST   ; break ;
+		case   -EBADF        :
 		case   -E2BIG        :
 		case   -EFAULT       :
 		case   -EIO          :
 		case   -ELOOP        :
 		case   -EMFILE       :
 		case   -ENAMETOOLONG :
+		case   -ENOSPC       :
 		case   -ENFILE       :
 		case   -ENOMEM       :
 		case   -ENOTSUP      :                  ev->hdr.kind      = EBPF_NOP          ; break ; // these imply no file access
@@ -497,8 +496,9 @@ static __noinline bool/*ok*/ _emit( struct task_struct* t , Task* tv , int rc , 
 		}
 		// manage stop
 		if (kind!=EBPF_NOP) {
-			if (ev->hdr.root_id  ==EBPF_ROOT_ID_ABS) tv->is_overlay |= ji->is_overlay ;                                    // be pessimistic if we dont know where we are
-			if (ev->hdr.file_kind!=EBPF_FILE_NONE  ) stop           |= tv->is_overlay ;                                    // we must probe each upper/lower for file existence in userland
+			if ( ev->hdr.root_id  ==EBPF_ROOT_ID_ABS           ) tv->is_overlay |= ji->is_overlay ;                        // be pessimistic if we dont know where we are
+			if ( ev->hdr.file_kind!=EBPF_FILE_NONE             ) stop           |= tv->is_overlay ;                        // must probe each upper/lower for file existence in userland
+			if ( kind==EBPF_EXEC && !(ev->hdr.flags&EBPF_F_OK) ) stop            = true           ;                        // must walk interpreter chain                    in userland
 			if ( kind>EBPF_NOP || kind==EBPF_DST )
 				stop |=
 					ev->hdr.file_kind==EBPF_FILE_UNKNOWN                                                                   // file has to be stat'ed
@@ -564,16 +564,16 @@ int on_sys_enter_symlinkat(struct trace_event_raw_sys_enter* ctx) {
 	long                rc    = bpf_probe_read_user( &req , sizeof(EbpfMagicReq) , value ) ; if (rc!=0                    ) return 0 ;
 	/**/                                                                                     if (req.magic!=EBPF_MAGIC_VAL) return 0 ; // avoid plain user code to trigger our magic by chance
 	if (req.proc==EBPF_MAGIC_REGISTER) {
-		/**/                                                                                                  if ( req.register_.mrkr!=Mrkr ) return 0 ; // not the right filter
-		uint32_t     jid = req.register_.job_id                                                             ; if ( !jid || jid>=N_JOBS      ) return 0 ; // XXX/ : clang seems to bug with ...
-		EbpfJobInfo* ji  = job_infos + jid                                                                  ;                                            // ... 16-bit indexes
-		Task       * tv  = bpf_task_storage_get( &tasks , t , 0/*value*/ , BPF_LOCAL_STORAGE_GET_F_CREATE ) ; if ( !tv                      ) return 0 ;
+		/**/                                                                                                  if ( req.register_.version!=Version ) return 0 ; // not the right filter
+		uint32_t     jid = req.register_.job_id                                                             ; if ( !jid || jid>=N_JOBS            ) return 0 ; // XXX/ : clang seems to bug with ...
+		EbpfJobInfo* ji  = job_infos + jid                                                                  ;                                                  // ... 16-bit indexes
+		Task       * tv  = bpf_task_storage_get( &tasks , t , 0/*value*/ , BPF_LOCAL_STORAGE_GET_F_CREATE ) ; if ( !tv                            ) return 0 ;
 		//
 		tv->job_id     = jid                            ;
-		tv->is_tracer  = true                           ;                                                                                                // jobs are registered by tracer
-		tv->ev.hdr.key = (uint32_t)BPF_CORE_READ(t,pid) ;                                                                                                // pid field is actually the tid
-		ji->fnv_seed1  = bpf_get_prandom_u32()          ; ji->fnv_seed1 = (ji->fnv_seed1<<32) | bpf_get_prandom_u32() ;                                  // random 64-bits
-		ji->fnv_seed2  = bpf_get_prandom_u32()          ; ji->fnv_seed2 = (ji->fnv_seed2<<32) | bpf_get_prandom_u32() ;                                  // .
+		tv->is_tracer  = true                           ;                                                                                                      // jobs are registered by tracer
+		tv->ev.hdr.key = (uint32_t)BPF_CORE_READ(t,pid) ;                                                                                                      // pid field is actually the tid
+		ji->fnv_seed1  = bpf_get_prandom_u32()          ; ji->fnv_seed1 = (ji->fnv_seed1<<32) | bpf_get_prandom_u32() ;                                        // random 64-bits
+		ji->fnv_seed2  = bpf_get_prandom_u32()          ; ji->fnv_seed2 = (ji->fnv_seed2<<32) | bpf_get_prandom_u32() ;                                        // .
 		ji->readdir_ok = req.register_.readdir_ok       ;
 		ji->overflow   = false                          ;
 		return 0 ;
@@ -684,11 +684,11 @@ typedef struct {
 	bool           ok           ;
 } WalkCtx ;
 static long/*stop*/ _walk_step( uint64_t idx , void* ctx ) { //!                             stop
-	WalkCtx      * c        = ctx                                    ; if (!c       ) return true ;                                                                           // to please verifier
-	Task         * tv       = c->tv                                  ; if (!tv      ) return true ;                                                                           // .
+	WalkCtx      * c        = ctx                                    ; if (!c       ) return true ;                                                                          // to please verifier
+	Task         * tv       = c->tv                                  ; if (!tv      ) return true ;                                                                          // .
 	EbpfEvent    * ev       = &tv->ev                                ;
-	struct dentry* dentry   = c->dentry                              ; if (!dentry  ) return true ;                                                                           // .
-	void         * root_tab = c->root_tab                            ; if (!root_tab) return true ;                                                                           // .
+	struct dentry* dentry   = c->dentry                              ; if (!dentry  ) return true ;                                                                          // .
+	void         * root_tab = c->root_tab                            ; if (!root_tab) return true ;                                                                          // .
 	RootKey        key      = _mk_key1(dentry)                       ;
 	EbpfRootInfo * ri       = bpf_map_lookup_elem( root_tab , &key ) ;
 	if (ri) {
@@ -815,14 +815,13 @@ NoAccess :
 	return true/*ok*/ ;
 }
 
-static __always_inline bool/*ok*/ _do_dst( struct task_struct* t , Task* tv , bool is_rename , uint flags ) {
+static __always_inline bool/*ok*/ _emit_dst( struct task_struct* t , Task* tv , bool is_rename , uint flags ) {
 	EbpfEvent* ev = &tv->ev ;
-	ev->hdr.kind = EBPF_DST ;
-	//
-	tv->dst_reported = true ;
-	if      (!is_rename            ) ev->hdr.flags |= EBPF_F_DEP_STAT ;
-	else if (flags&RENAME_EXCHANGE ) ev->hdr.flags |= EBPF_F_DEP_ALL  ;
-	else if (flags&RENAME_NOREPLACE) ev->hdr.flags |= EBPF_F_DEP_STAT ;
+	/**/                             tv->dst_reported  = true            ;
+	/**/                             ev->hdr.kind      = EBPF_DST        ;
+	if      (!is_rename            ) ev->hdr.flags    |= EBPF_F_DEP_STAT ;
+	else if (flags&RENAME_EXCHANGE ) ev->hdr.flags    |= EBPF_F_DEP_ALL  ;
+	else if (flags&RENAME_NOREPLACE) ev->hdr.flags    |= EBPF_F_DEP_STAT ;
 	return _emit_simple( t , tv ) ;
 }
 
@@ -881,16 +880,19 @@ int BPF_PROG( on_filename_lookup_entry , int dfd , struct filename* name , unsig
 	return 0 ;
 }
 
-// ensure we track open & co before creation in case file is created
-SEC("fexit/security_inode_create")
-int BPF_PROG( on_inode_create , struct inode* dir , struct dentry* dentry , umode_t mod , int rc ) {
+// ensure open & co         are tracked before creation in case file is created
+// ensure creation in upper are tracked                 in case of overlay
+static __always_inline int _do_creat(struct dentry* dentry) {
 	struct task_struct* t  = bpf_get_current_task_btf() ;
 	Task              * tv = _capturing1(t)             ; if (!tv) return 0 ;
 	EbpfEvent         * ev = &tv->ev                    ;
 	//
 	_capture_solved( tv , dentry ) ;
+	ev->hdr.flags |= EBPF_F_CREAT ;
 	return 0 ;
 }
+SEC("fexit/security_inode_create" ) int BPF_PROG( on_inode_create  , struct inode* dir , struct dentry* dentry , umode_t mod       , int rc ) { return _do_creat(dentry) ; }
+SEC("fexit/security_inode_copy_up") int BPF_PROG( on_inode_copy_up ,                     struct dentry* dentry , struct cred** new , int rc ) { return _do_creat(dentry) ; }
 
 SEC("fexit/security_file_open")
 int BPF_PROG( on_file_open , struct file* file , int rc ) {
@@ -919,10 +921,10 @@ static __always_inline int _do_nod1(struct dentry* dentry) {
 static __always_inline int _do_nod2( struct dentry* old_dentry , struct dentry* new_dentry , bool is_rename , uint flags ) {
 	struct task_struct* t  = bpf_get_current_task_btf() ;
 	Task              * tv = _capturing1(t)             ; if (!tv) return 0 ;
-	if (new_dentry) {
-		if (!_capture_solved(tv,new_dentry)) return 0 ;
-		_do_dst( t , tv , is_rename , flags ) ;
-	}
+	if (!new_dentry                           ) return 0 ;                    // 2-file accesses must report both files in case one is a dir
+	if (!_capture_solved(tv,new_dentry)       ) return 0 ;                    // .
+	if (tv->ev.hdr.root_id<EBPF_ROOT_ID_REPORT) return 0 ;                    // .
+	_emit_dst( t , tv , is_rename , flags ) ;
 	if (old_dentry) _capture_solved( tv , old_dentry ) ;
 	return 0 ;
 }
@@ -946,7 +948,7 @@ static __always_inline bool/*ok*/ _process_2_files( struct task_struct* t , Task
 	//
 	if (!tv->dst_reported) {
 		if (!_capture_unsolved(t,tv,dfd2,path2,true/*need_extern*/)) return false/*ok*/ ;
-		_do_dst( t , tv , is_rename , flags ) ;
+		_emit_dst( t , tv , is_rename , flags ) ;
 	}
 	//
 	// handle src

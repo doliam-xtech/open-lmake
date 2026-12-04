@@ -215,9 +215,9 @@ public :
 			using namespace Disk ;
 			if ( SkipSimple!=No && s_is_simple(file,SkipSimple==Yes/*empty_is_simple*/) ) return ;
 			//
-			AutodepEnv const&    ade     = s_autodep_env() ;
-			::vmap_s<::vector_s> views_s = ade.views_s     ;
-			SolveReport sr = r._real_path.solve( { at , file?(::string_view(file)):(::string_view()) } , no_follow ) ;
+			AutodepEnv const&    ade     = s_autodep_env()                                                                         ;
+			::vmap_s<::vector_s> views_s = ade.views_s                                                                             ;
+			SolveReport          sr      = r._real_path.solve( { at , file?(::string_view(file)):(::string_view()) } , no_follow ) ;
 			//
 			if ( SkipSimple==Maybe && (!file||!*file) && s_is_simple(sr.real.c_str()) ) return ;                // for empty string, there cannot be any link, so give a 2nd chance for simple
 			//
@@ -252,7 +252,10 @@ public :
 				if (+a) r.report_access( fl , { .comment=c , .comment_exts=exts , .digest={.accesses=a} , .files={{::move(file_),{}}} } ) ;
 			} ;
 			//
-			if (sr.file_accessed==Yes) accesses = Access::Lnk ;
+			if (sr.file_accessed==Yes) {
+				accesses = Access::Lnk ;
+				read     = true        ;
+			}
 			//                                                                                                                                   store
 			for( ::string& lnk : sr.lnks )                              handle_dep( FileLoc::Dep , ::move(lnk)                   , Access::Lnk , false , CommentExt::Link ) ;
 			if ( !read && sr.file_accessed==Maybe && has_dir(sr.real) ) handle_dep( sr.file_loc  , no_slash(dir_name_s(sr.real)) , Access::Lnk , false , CommentExt::Last ) ; // real dir is not ...

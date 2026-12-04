@@ -14,6 +14,8 @@
 
 #include <format>
 
+#include "version.hh"
+
 #include "ebpf_event.h"
 #include "ebpf_client.hh"
 
@@ -40,20 +42,8 @@ namespace EbpfDaemon {
 		uint64_t val = Offset ;
 	} ;
 
-	uint64_t const g_mrkr = []() {
-		try {
-			::string exe        (PATH_MAX,0)                                         ;
-			ssize_t  exe_len    = ::readlink("/proc/self/exe",exe.data(),exe.size()) ; if ( exe_len<0 || size_t(exe_len)>=exe.size() ) throw "cannot read exe name"s        ; exe.resize(exe_len) ;
-			size_t   slash      = exe.rfind('/',exe.rfind('/',exe_len)-1)            ; if ( slash==::string::npos                    ) throw "cannot find 2 / in exe name"s ;
-			::string lmake_root = exe.substr(0,slash)                                ;
-			return +Fnv(lmake_root) ;
-		} catch (...) {
-			return uint64_t(0) ;
-		}
-	}() ;
-
 	::string get_file_name(::string const& sfx) {
-		::string res = ::format("{}/daemon-{:08x}.{}",SockDir,g_mrkr,sfx) ; if (res.size()>=sizeof(sockaddr_un().sun_path)) throw "socket name too long"s ;
+		::string res = ::format("{}/daemon-{}.{}",SockDir,Version::Ebpf,sfx) ; if (res.size()>=sizeof(sockaddr_un().sun_path)) throw "socket name too long"s ;
 		return res ;
 	}
 
@@ -94,7 +84,7 @@ namespace EbpfDaemon {
 		EbpfMagicReq req ;
 		req.magic                = EBPF_MAGIC_VAL      ; // compulsery for req to be recognized
 		req.proc                 = EBPF_MAGIC_REGISTER ;
-		req.register_.mrkr       = g_mrkr              ;
+		req.register_.version    = Version::Ebpf       ;
 		req.register_.job_id     = job_id              ;
 		req.register_.readdir_ok = readdir_ok          ;
 		_magic_req(req) ;

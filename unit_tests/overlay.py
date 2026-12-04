@@ -13,17 +13,16 @@ if __name__!='__main__' :
 
 	lmake.manifest = (
 		'Lmakefile.py'
-	,	'read/src'
-	,	'write/dut.ref'
-	,	'write/dut2.ref'
-	,	'dut3.ref'
+	,	'read/dut'
+	,	'read/dut4'
+	,	'read/dut5'
 	)
 
 	class Dut(Rule) :
-		views   = { 'read_write' : {'upper':'write','lower':'read'} } # mount read_write as write on top of read
+		views   = { 'read_write' : {'upper':'write','lower':'read'} }       # mount read_write as write on top of read
 		targets = { 'DUT' : 'write/dut' }
-		deps    = { 'SRC' : 'read/src'  }
-		cmd     = 'cd read_write ; cp src dut'                        # a typical cmd that work in a dir rather than having inputs and outputs
+		deps    = { 'SRC' : 'read/dut'  }
+		cmd     = 'cd read_write ; cp dut $TMPDIR/dut ; cp $TMPDIR/dut dut' # a typical cmd that work in a dir rather than having inputs and outputs
 
 	class Dut2(PyRule) :
 		tmp_view = '/tmp'
@@ -40,15 +39,22 @@ if __name__!='__main__' :
 		views    = { '/tmp/merged' : {'upper':'/tmp/upper','lower':'.'} }
 		target   = 'dut3'
 		def cmd() :
-			print(open('/tmp/merged/read/src').read(),end='')
+			print(open('/tmp/merged/read/dut').read(),end='')
+
+	class Dut4(Rule) :
+		views   = { 'read_write' : {'upper':'write','lower':'read'} }
+		targets = { 'DUT' : 'write/dut4' }
+		cmd     = 'cd read_write ; echo good >$TMPDIR/dut ; cp $TMPDIR/dut dut4'
+
+	class Dut5(Rule) :
+		views   = { 'read_write' : {'upper':'write','lower':'read'} }
+		targets = { 'DUT' : 'write/dut5' }
+		cmd     = 'cd read_write ; echo good >dut5'
 
 	class Test(Rule) :
 		target = r'{Test:[^-]*}{Sfx:(-\d+)?}.ok'
-		deps = {
-			'DUT' : '{Test}{Sfx}'
-		,	'REF' : '{Test}.ref'
-		}
-		cmd = 'diff {REF} {DUT}'
+		deps   = { 'DUT' : '{Test}{Sfx}' }
+		cmd    = '[ $(cat {DUT}) = good ] || cat {DUT} >&2'
 
 else :
 
@@ -64,13 +70,11 @@ else :
 	os.makedirs('read' ,exist_ok=True)
 	os.makedirs('write',exist_ok=True)
 
-	print('good',file=open('read/src','w'))
-
-	print('good',file=open('write/dut.ref' ,'w'))
-	print('good',file=open('write/dut2.ref','w'))
-	print('good',file=open('dut3.ref'      ,'w'))
+	print('good',file=open('read/dut' ,'w'))
+	print('bad' ,file=open('read/dut4','w'))
+	print('bad' ,file=open('read/dut5','w'))
 
 	n = 4
 	ut.lmake( *(f'write/dut2-{i}' for i in range(n)) , done=n )
 
-	ut.lmake( 'write/dut.ok' , 'write/dut2.ok' , 'dut3.ok' , new=4 , done=6 )
+	ut.lmake( 'write/dut.ok' , 'write/dut2.ok' , 'dut3.ok' , 'write/dut4.ok' , 'write/dut5.ok' , new=3 , done=10 )

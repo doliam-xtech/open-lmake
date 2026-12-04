@@ -383,7 +383,7 @@ ext/%.dir.stamp : ext/%.zip
 # versioning
 #
 
-VERSION_FILES := $(patsubst %,%.v,$(filter-out src/version.cc,$(filter src/%.cc,$(SRCS))) $(filter src/%.hh,$(SRCS)))
+VERSION_FILES := $(patsubst %,%.v,$(filter-out src/version.cc,$(filter src/%.cc,$(SRCS))) $(filter src/%.hh,$(SRCS)) $(filter src/%.c,$(SRCS)) $(filter src/%.h,$(SRCS)))
 
 # use a stamp to implement a by value update (as make works by date)
 %.v.stamp : %
@@ -521,7 +521,7 @@ src/autodep/ebpf.skel.h : src/autodep/ebpf.bpf.o
 	@echo generate skeleton to $@
 	@$(BPFTOOL) gen skeleton $< name ebpf >$@
 LMAKE_DBG_FILES += _bin/lmake_ebpfd
-_bin/lmake_ebpfd : src/autodep/ebpf_client.o src/autodep/ebpf_utils.o src/autodep/ebpf_daemon.o
+_bin/lmake_ebpfd : src/version.o src/autodep/ebpf_client.o src/autodep/ebpf_daemon.o
 	@mkdir -p $(@D)
 	@echo link to $@
 	@$(LINK) -o $@ $^ $(EBPF_LIB)

@@ -4,12 +4,15 @@
 // This program is distributed WITHOUT ANY WARRANTY, without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
 #pragma once
-#include "utils.hh"
+
+#include <cstdint>
+
 namespace Version {
 	extern uint64_t    const Cache ;
 	extern uint64_t    const Codec ;
 	extern uint64_t    const Repo  ;
 	extern uint64_t    const Job   ;
+	extern uint64_t    const Ebpf  ;
 	extern const char* const Major ;
 	extern uint64_t    const Tag   ;
 }

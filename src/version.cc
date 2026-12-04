@@ -4,6 +4,7 @@ namespace Version {
 	uint64_t    constexpr Codec = 3       ; // 14f6466440812eb056085e97f4b8bcb7
 	uint64_t    constexpr Repo  = 73      ; // e45d7a0cc9c03763e5e1f2f7b7e006fd
 	uint64_t    constexpr Job   = 39      ; // afb483aeb5822d93e10926e1cb0634aa
+	uint64_t    constexpr Ebpf  = 3       ; // 7320674b1afc05f2337fe5f968a6017a
 	const char* const     Major = "26.12" ;
 	uint64_t    constexpr Tag   = 0       ;
 }
@@ -3128,4 +3129,152 @@ namespace Version {
 //	,	Nfs
 //	,	Ocfs2
 //	} ;
+//	// END_OF_VERSIONING
+
+// *******************************************
+// * Ebpf : 7320674b1afc05f2337fe5f968a6017a *
+// *******************************************
+//
+//// START_OF_VERSIONING EBPF
+//	typedef uint16_t EbpfJobId  ;
+//	typedef uint16_t EbpfRootId ;
+//	typedef uint16_t EbpfFlags  ;
+//	// END_OF_VERSIONING
+//	// START_OF_VERSIONING EBPF
+//	#define EBPF_MAGIC_FD -200
+//	// END_OF_VERSIONING
+//	// START_OF_VERSIONING EBPF
+//	typedef enum {
+//		EBPF_MAGIC_REGISTER // from tracer : register as job tracer
+//	,	EBPF_MAGIC_ROOT     // from tracer : add a root dir to job
+//	,	EBPF_MAGIC_JOB      // from tracee : identify top level job thread
+//	,	EBPF_MAGIC_DISABLE  // from tracee : temporarily disable tracking
+//	,	EBPF_MAGIC_ENABLE   // from tracee : re-enable tracking
+//	} EbpfMagicProc ;
+//	// END_OF_VERSIONING
+//	// START_OF_VERSIONING EBPF
+//	typedef enum {
+//		EBPF_ROOT_ID_UNKNOWN                    // not reported
+//	,	EBPF_ROOT_ID_EXTERN                     // .
+//	,	EBPF_ROOT_ID_SUPER                      // .
+//	,	EBPF_ROOT_ID_ABS
+//	,	EBPF_ROOT_ID_REPO
+//	,	EBPF_ROOT_ID_SRC_DIR                    // >=EBPF_ROOT_ID_SRC_DIR means this represents a source dir or a view
+//		// aliases
+//	,	EBPF_ROOT_ID_NONE   = EBPF_ROOT_ID_ABS  // only used as a marker in Task::last_lnk_root_id
+//	,	EBPF_ROOT_ID_REPORT = EBPF_ROOT_ID_ABS  // <EBPF_ROOT_ID_REPORT means access is only reported for 2-file accesses (to manage dir rename in userland)
+//	,	EBPF_ROOT_ID_PLAIN  = EBPF_ROOT_ID_REPO // >=EBPF_ROOT_ID_PLAIN means repo or a src dir or a view
+//	} EbpfRootIdSpecial ;
+//	typedef struct {
+//		EbpfRootId root_id    ;
+//		bool       is_overlay ;                 // stop in case of access requiring file probe to list lowers
+//		bool       has_sub    ;                 // if true<= there is a sub-root
+//	} EbpfRootInfo ;
+//	// END_OF_VERSIONING
+//	// START_OF_VERSIONING EBPF
+//	typedef struct {
+//		uint64_t   version        ;              // ensure job_exec speaks to the right filter
+//		EbpfJobId  job_id         ;
+//		bool       readdir_ok     ;
+//	} EbpfMagicReqRegister ;
+//	typedef struct {
+//		int          fd        ;
+//		EbpfRootInfo root_info ;
+//	} EbpfMagicReqRoot ;
+//	typedef struct {
+//		uint64_t magic ;                         // must contain EBPF_MAGIC_VAL for this request to be recognized
+//		uint8_t  proc  ;                         // enum : EbpfMagicProc
+//		union {
+//			EbpfMagicReqRegister register_ ;     // if proc=EBPF_MAGIC_REGISTER
+//			EbpfMagicReqRoot     root      ;     // if proc=EBPF_MAGIC_ROOT
+//		} ;
+//	} EbpfMagicReq ;
+//	#define EBPF_MAGIC_VAL 0x8dd43d14b87366f0ULL // any random number
+//	// END_OF_VERSIONING
+//	// START_OF_VERSIONING EBPF
+//	typedef enum {
+//		EBPF_NONE
+//		// process tracking
+//	,	EBPF_JOB_START             // job has exited
+//	,	EBPF_PROC_START            // a process has been created in the job (implies EBPF_THREAD_START)
+//	,	EBPF_THREAD_START          // a thread  has been created in the job
+//	,	EBPF_THREAD_END            // a thread  has exited
+//	,	EBPF_PROC_END              // a process has exited                  (implies EBPF_THREAD_EXIT )
+//	,	EBPF_JOB_END               // job has exited
+//	,	EBPF_PANIC                 // an error occurred, reason is in data
+//		// misc
+//	,	EBPF_PATH_RES              // a symlink traversed during path resolution
+//	,	EBPF_DST                   // dest of 2-files accesses
+//		// 1-file accesses
+//	,	EBPF_NOP                   // a syscall that does nothing : not reported
+//	,	EBPF_EXEC
+//	,	EBPF_READ
+//	,	EBPF_READDIR
+//	,	EBPF_UNLINK                // may also read
+//	,	EBPF_WRITE                 // .
+//		// 2-files accesses
+//	,	EBPF_LINK                  // hard link
+//	,	EBPF_RENAME
+//	,	EBPF_EXCHANGE
+//		// aliases
+//	,	EBPF_HAS_DATA = EBPF_PANIC // < EBPF_HAS_DATA means event has only hdr
+//	,	EBPF_SYSCALL  = EBPF_NOP   // >=EBPF_SYSCALL  means a syscall or io_uring request has been executed
+//	,	EBPF_2        = EBPF_LINK  // >=EBPF_2        means a syscall or io_uring request has 2 files
+//	} EbpfEventKind ;
+//	// END_OF_VERSIONING
+//	// START_OF_VERSIONING EBPF
+//	typedef enum {
+//		EBPF_FILE_NONE    // no info          (not emitted)
+//	,	EBPF_FILE_UNKNOWN // file is not resolved
+//	,	EBPF_FILE_NO_FILE // file is not regular nor sym link
+//	,	EBPF_FILE_EXIST   // file is     regular or  sym link
+//	,	EBPF_FILE_DIR     // file is a dir (only for rename)
+//	,	EBPF_FILE_LNK     // file is a sym link
+//	,	EBPF_FILE_REG     // file is a regular, not executable
+//	,	EBPF_FILE_EXE     // file is regular, executable
+//	} EbpfFileKind ;
+//	// END_OF_VERSIONING
+//	// START_OF_VERSIONING EBPF
+//	typedef enum {
+//		EBPF_F_STOP      = 1<<0                                             // thread was stopped and must be continued by userland after analysis
+//		// only for accesses
+//	,	EBPF_F_CANON     = 1<<1                                             // file is canonic
+//	,	EBPF_F_CREAT     = 1<<2                                             // file has been created (possibly in upper only in case of overlay)
+//	,	EBPF_F_DEP_LNK   = 1<<3                                             // access dep as readlink
+//	,	EBPF_F_DEP_REG   = 1<<4                                             // access dep as open
+//	,	EBPF_F_DEP_STAT  = 1<<5                                             // sense dep existence
+//	,	EBPF_F_NO_FOLLOW = 1<<6                                             // only for EBPF_FILE_UNKNOWN, trailing symlink is not followed
+//	,	EBPF_F_OK        = 1<<7
+//	,	EBPF_F_SEEN_LNK  = 1<<8                                             // a symlink has been followed during path resolution
+//		// aliases
+//	,	EBPF_F_DEP_ALL      = EBPF_F_DEP_LNK|EBPF_F_DEP_REG|EBPF_F_DEP_STAT // access all aspects of dep, such as with stat
+//	,	EBPF_F_SYSCALL_WIDE = EBPF_F_STOP   |EBPF_F_OK     |EBPF_F_SEEN_LNK
+//	} EbpfFlag ;
+//	// END_OF_VERSIONING
+//	// START_OF_VERSIONING EBPF
+//	typedef struct {
+//		pid_t pid ;                              // pid in current namespace
+//		pid_t tid ;                              // tid in current namespace
+//	} EbpfEventHdrStart ;
+//	typedef struct {
+//		uint64_t stamp_ns ;
+//		uint64_t size     ;                      // file size
+//		uint64_t mtime_ns ;                      // st_mtime*10^9+st_mtime_ns before access
+//	} EbpfEventHdrAccess ;
+//	typedef struct {
+//		uint32_t   key       ;                   // thread id in the top-level namespace, only used as a key to identify all the streams
+//		EbpfRootId root_id   ;
+//		EbpfFlags  flags     ;
+//		uint8_t    kind      ;                   // enum : EbpfKind
+//		uint8_t    file_kind ;                   // enum : EbpfFileKind
+//		uint16_t   syscall   ;                   // syscall number (15 bits is more than enough, msb means 32-bit), should be in access but layout would be less efficient
+//		union {
+//			EbpfEventHdrStart  start  ;          // if kind=EBPF_START*
+//			EbpfEventHdrAccess access ;          // if kind>=EBPF_ACCESS
+//		} ;
+//	} EbpfEventHdr ;
+//	typedef struct {
+//		EbpfEventHdr hdr                       ;
+//		char         data[PATH_MAX+NAME_MAX+1] ; // we must take some margin to please verifier when assembling components
+//	} EbpfEvent ;
 //	// END_OF_VERSIONING
