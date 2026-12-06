@@ -260,7 +260,10 @@ public :
 				if (+a) r.report_access( fl , { .comment=c , .comment_exts=exts , .digest={.accesses=a} , .files={{::move(file_),{}}} } ) ;
 			} ;
 			//
-			if (sr.file_accessed==Yes) accesses = Access::Lnk ;
+			if (sr.file_accessed==Yes) {
+				accesses = Access::Lnk ;
+				read     = true        ;
+			}
 			//                                                                                                                                   store
 			for( ::string& lnk : sr.lnks )                              handle_dep( FileLoc::Dep , ::move(lnk)                   , Access::Lnk , false , CommentExt::Link ) ;
 			if ( !read && sr.file_accessed==Maybe && has_dir(sr.real) ) handle_dep( sr.file_loc  , no_slash(dir_name_s(sr.real)) , Access::Lnk , false , CommentExt::Last ) ; // real dir is not ...
