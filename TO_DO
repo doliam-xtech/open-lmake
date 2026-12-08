@@ -299,8 +299,6 @@ M port to Darwin
 * OPTIMIZATIONS
 ****************************************************************************************************
 
-* improve ebpf start time
-	- keep ring buffers instead of creating a new one for each job
 * optimize ptrace & seccomp cwd management
 	- cache cwd as for ld_preload/ld_audit
 	- beware that in ptrace/seccomp, there is a Record instance for each thread, not for each process

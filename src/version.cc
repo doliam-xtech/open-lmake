@@ -3173,9 +3173,9 @@ namespace Version {
 //	// END_OF_VERSIONING
 //	// START_OF_VERSIONING EBPF
 //	typedef struct {
-//		uint64_t   version        ;              // ensure job_exec speaks to the right filter
-//		EbpfJobId  job_id         ;
-//		bool       readdir_ok     ;
+//		uint64_t   version    ;                  // ensure job_exec speaks to the right filter
+//		EbpfJobId  job_id     ;
+//		bool       readdir_ok ;
 //	} EbpfMagicReqRegister ;
 //	typedef struct {
 //		int          fd        ;

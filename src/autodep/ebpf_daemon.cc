@@ -50,7 +50,9 @@
 #include <exception>
 #include <filesystem>
 #include <future>
+#include <iterator>
 #include <limits>
+#include <map>
 #include <set>
 #include <string>
 #include <thread>
@@ -67,8 +69,9 @@
 #include "ebpf_event.h"
 #include "src/autodep/ebpf.skel.h" // must follow ebpf_event.h, auto-generated, so must be located explicitly
 
-static constexpr uint32_t RingBufSz = 4u<<20 ; // comfortable : events are small as paths are relative to roots and uninteresting accesses are filtered out in the kernel ...
-/**/                                           // ... /!\ this memory is allocated in the kernel for each running job
+static constexpr uint64_t LmakeTimeoutMs = 300'000 ; // if auto-launched by open-lmake, exit after timeout idle time
+static constexpr uint32_t RingBufSz      = 4u<<20  ; // comfortable : events are small as paths are relative to roots and uninteresting accesses are filtered out in the kernel ...
+/**/                                                 // ... /!\ this memory is allocated in the kernel for each running job
 
 using namespace std                  ;
 using namespace std::string_literals ;
@@ -80,6 +83,10 @@ static constexpr time_t   HelloTimeout = 10 ; // in seconds, a client must not b
 static struct ebpf* _g_skel         = nullptr ;
 static int          _g_ring_bufs_fd = -1      ;
 static int          _g_root_tabs_fd = -1      ;
+
+//
+// utils
+//
 
 // use constexpr processing rather than                                          #ifdef/#endif so as to discriminate between defined/undefined macros on a single line
 template<::integral I,I DfltVal> consteval I _macro_val_str(const char* n_str) {
@@ -124,7 +131,7 @@ static int _get_log_fd() {
 }
 
 void vlog( bool with_errno , bool with_nl , const char* fmt , va_list ap ) {
-	static constexpr size_t N = 1024 ; // buf size
+	static constexpr size_t N = 1024 ;                                       // buf size
 	int     en        = errno ;
 	timeval now_tv    ;         ::gettimeofday(&now_tv,nullptr/*timezone*/)        ;
 	tm      now_tm    ;         ::localtime_r(&now_tv.tv_sec,&now_tm)              ;
@@ -266,13 +273,28 @@ private :
 	int _fd = -1 ;                                                                                                                                 // stays open until end of process
 } ;
 
+// upon destruction, jobs are kept hot (i.e. root tab and ring buf remains allocated) for a few seconds
+// as allocating and freeing them costs about 20ms, which is an unacceptable overhead
 struct Job {
-	static ::set<EbpfJobId> s_free_ids ;                                                                                                             // ordered to use as small job_ids as possible
+	// statics
+	static void s_refresh(uint64_t now_ms) {                                                                 // make a job cold if there were several hot jobs for 2s
+		if (s_hot_free_jobs.size()     <=1    ) { s_last_empty_hots_ms = now_ms ; return ; }
+		if (now_ms-s_last_empty_hots_ms<=2'000)                                   return ;
+		//
+		s_hot_free_jobs.erase(::prev(s_hot_free_jobs.end())) ;
+	}
+	// static data
+	static ::set<EbpfJobId    > s_cold_free_ids      ;                                                       // ordered to use as small job_ids as possible
+	static ::map<EbpfJobId,Job> s_hot_free_jobs      ;                                                       // .
+	static uint64_t             s_last_empty_hots_ms ;
 	// cxtors & co
 	Job() {
-		if (s_free_ids.empty()) throw ::format("cannot allocate new idx") ;
-		/**/     job_id    = *s_free_ids.begin() ; s_free_ids.erase(s_free_ids.begin()) ;
-		uint32_t job_id_32 = job_id              ;
+		if (!s_hot_free_jobs.empty()) {
+			*this = ::move(s_hot_free_jobs.extract(s_hot_free_jobs.begin()).mapped()) ;
+			return ;
+		}
+		if (s_cold_free_ids.empty()) throw ::format("cannot allocate new idx") ;
+		uint32_t job_id_32 = job_id = s_cold_free_ids.extract(s_cold_free_ids.begin()).value() ;
 		//
 		ring_buf_fd = ::bpf_map_create( BPF_MAP_TYPE_RINGBUF , nullptr/*map_name*/ , 0/*key_size*/ , 0/*value_size*/ , RingBufSz , nullptr/*opts*/ ) ;
 		if (ring_buf_fd<0                                                                    ) throw ::format("job {} : cannot create ring buffer"  ,job_id) ;
@@ -290,14 +312,52 @@ struct Job {
 		if (root_tab_fd<0                                                                    ) throw ::format("job {} : cannot create root table"  ,job_id) ;
 		if (::bpf_map_update_elem( _g_root_tabs_fd , &job_id_32 , &root_tab_fd , BPF_ANY )!=0) throw ::format("job {} : cannot register root table",job_id) ;
 	}
+	Job(Job&& j) { *this = ::move(j) ; }
 	~Job() {
-		uint32_t job_id_32 = job_id ;
-		if (::bpf_map_delete_elem( _g_ring_bufs_fd , &job_id_32 )!=0) log_errno(::format("job {} : cannot unregister ring buffer",job_id).c_str()) ; // cannot throw in dxtor
-		if (::bpf_map_delete_elem( _g_root_tabs_fd , &job_id_32 )!=0) log_errno(::format("job {} : cannot unregister root table" ,job_id).c_str()) ; // .
-		if (ring_buf_fd>=0                                          ) ::close(ring_buf_fd) ;
-		if (root_tab_fd>=0                                          ) ::close(root_tab_fd) ;
-		s_free_ids.insert(job_id) ;
+		// /!\ cannot throw in dxtor, so log errors and return
+		auto bad = [&](::string const& msg) {
+			log_errno(::format("job {} : {}",job_id,msg).c_str()) ;
+		} ;
+		if (!job_id      )                           return ;
+		if (root_tab_fd<0) { bad("no root table" ) ; return ; }
+		if (ring_buf_fd<0) { bad("no ring buffer") ; return ; }
+		if (_hot_free) {                                                                                     // physically destroy
+			uint32_t job_id_32 = job_id ;
+			if (::bpf_map_delete_elem( _g_root_tabs_fd , &job_id_32 )!=0) { bad("cannot unregister root table") ; return ; }
+			::close(root_tab_fd) ;
+			//
+			if (::bpf_map_delete_elem( _g_ring_bufs_fd , &job_id_32 )!=0) { bad("cannot unregister ring buffer") ; return ; }
+			::close(ring_buf_fd) ;
+			//
+			if (!s_cold_free_ids.insert(job_id).second) { bad("cannot release job_id") ; return ; }
+		} else {                                                                                             // move to s_hot_free_jobs
+			// empty root_tab
+			size_t   key_sz  = ::bpf_map__key_size(_g_skel->maps.root_tab) ;
+			::string key     ( 2*key_sz , 0 )                              ;                                 // the bits for the keys used as ping-pong
+			char*    cur_key = nullptr                                     ;
+			for(;;) {                                                                                        // delete elements one by one as there is no helper to clear globally
+				char* nxt_key = cur_key==&key[0] ? &key[key_sz] : &key[0]                 ;
+				int   rc      = ::bpf_map_get_next_key( root_tab_fd , cur_key , nxt_key ) ; if ( rc!=0 && rc!=-ENOENT ) { errno=-rc ; bad("cannot list root table keys") ; return ; }
+				if (cur_key) {
+					int rc = ::bpf_map_delete_elem ( root_tab_fd , cur_key ) ; if (rc!=0) { errno=-rc ; bad("cannot delete root table element") ; return ; }
+				}
+				if (rc==-ENOENT) break ;                                                                     // all done
+				cur_key = nxt_key ;
+			}
+			//
+			auto it_inserted = s_hot_free_jobs.try_emplace( job_id , ::move(*this) ) ; if (!it_inserted.second) { errno=-EEXIST ; bad("cannot insert job into hot list") ; return ; }
+			it_inserted.first->second._hot_free = true ;
+		}
 	}
+	Job& operator=(Job&& j)       {
+		ring_buf_fd = j.ring_buf_fd ; j.ring_buf_fd = -1 ;
+		root_tab_fd = j.root_tab_fd ; j.root_tab_fd = -1 ;
+		job_id      = j.job_id      ; j.job_id      = 0  ;
+		return *this ;
+	}
+	// accesses
+	bool operator==(Job const&  ) const = default ;
+	bool operator< (Job const& j) const { return job_id<j.job_id ; }
 	// sevices
 	void send_reply(int fd) {                                                                                // send the reply plus, on success, the ring buffer fd as an SCM_RIGHTS ancillary message
 		struct iovec    iov                           = { .iov_base=&job_id , .iov_len=sizeof(EbpfJobId) } ;
@@ -319,12 +379,16 @@ struct Job {
 		//
 		int rc = ::sendmsg( fd , &msg , MSG_NOSIGNAL ) ; if (rc!=ssize_t(sizeof(EbpfJobId))) throw "cannot send reply"s ;
 	}
-
+	// data
 	int       ring_buf_fd = -1 ;
 	int       root_tab_fd = -1 ;
 	EbpfJobId job_id      =  0 ;
+private :
+	bool _hot_free = false ;                                                                                 // if true <=> job is stored within s_hot_free_jobs
 } ;
-::set<EbpfJobId> Job::s_free_ids ;
+::set<EbpfJobId    > Job::s_cold_free_ids      ;
+::map<EbpfJobId,Job> Job::s_hot_free_jobs      ;
+uint64_t             Job::s_last_empty_hots_ms = 0 ;
 
 static int _pr( enum libbpf_print_level lvl , const char* fmt , va_list ap ) {
 	if (lvl>LIBBPF_WARN)                                                       return 0 ;                                                             // higher lvl means less critical
@@ -343,7 +407,7 @@ static void _load_ebpf() {
 	if (_g_skel->rodata->NJobs  > 1<<(sizeof(EbpfJobId )*8) ) throw "too many job ids"       ;
 	if (_g_skel->rodata->NRoots > 1<<(sizeof(EbpfRootId)*8) ) throw "too many roots per job" ;
 	//
-	for( size_t i=1 ; i<_g_skel->rodata->NJobs ; i++ ) Job::s_free_ids.insert(EbpfJobId(i)) ;                                                         // do not use 0 as it is reserved as sentinel
+	for( size_t i=1 ; i<_g_skel->rodata->NJobs ; i++ ) Job::s_cold_free_ids.insert(EbpfJobId(i)) ;                                                    // do not use 0 as it is reserved as sentinel
 }
 
 static const char* _g_exe = nullptr ;
@@ -361,13 +425,13 @@ void self_test() ;
 int main( int argc , char* argv[] ) {
 	_g_exe = argv[0] ;
 	try {
-		int  timeout   ;
-		bool for_lmake = false ;
-		if      (                        argc> 2       )   _usage() ;
-		else if (                        argc<=1       )   timeout =      -1 ;
-		else if ( ::string arg=argv[1] ; arg =="lmake" ) { timeout = 300'000 ; for_lmake = true ; }
-		else if (                        arg =="test"  )   timeout =       0 ;
-		else                                               _usage() ;
+		bool     for_lmake  = false ;
+		bool     for_test   = false ;
+		if      (                        argc> 2       ) _usage() ;
+		else if (                        argc<=1       ) {}
+		else if ( ::string arg=argv[1] ; arg =="lmake" ) for_lmake = true ;
+		else if (                        arg =="test"  ) for_test  = true ;
+		else                                             _usage() ;
 		//
 		::filesystem::create_directories(SockDir) ;
 		Start start ;
@@ -381,7 +445,7 @@ int main( int argc , char* argv[] ) {
 		_load_ebpf() ;
 		//
 		self_test() ;
-		if (!timeout) return 0 ;
+		if (for_test) return 0 ;
 		//
 		::string           master_sock   = get_sock_name()     ;
 		const char*        master_sock_c = master_sock.c_str() ;
@@ -400,32 +464,40 @@ int main( int argc , char* argv[] ) {
 			::fclose(stdout) ;                                                                                                               // .
 		}
 		//
-		::vector<::epoll_event>  events ;
-		::unordered_map<int,Job> jobs   ;
-		int                      ep_fd  = ::epoll_create1(EPOLL_CLOEXEC) ; if (ep_fd<0) throw "cannot create epoll fd"s ;
+		int                      ep_fd            = ::epoll_create1(EPOLL_CLOEXEC) ; if (ep_fd<0) throw "cannot create epoll fd"s ;
+		uint64_t                 now_ms           = 0                              ;
+		uint64_t                 last_event_ms    = 0                              ;
+		bool                     wait_first_event = for_lmake                      ;
+		::vector<::epoll_event>  events           ;
+		::unordered_map<int,Job> jobs             ;
 		//
-		::epoll_event e { .events=EPOLLIN , .data{.fd=master_fd} } ;
-		if (::epoll_ctl(ep_fd,EPOLL_CTL_ADD,master_fd,&e)!=0) throw "cannot add master event to epoll fd"s ;
+		{	::epoll_event e { .events=EPOLLIN , .data{.fd=master_fd} } ;
+			if (::epoll_ctl(ep_fd,EPOLL_CTL_ADD,master_fd,&e)!=0) throw "cannot add master event to epoll fd"s ;
+		}
 		events.push_back({}) ;
-		for( uint8_t n_wait_jobs=1 ;;) {                                                                                                     // wait for first job (that launched us)
-			int to = timeout ;
-			if (n_wait_jobs              ) to = -1 ;
-			if (events.size()>1/*master*/) to = -1 ;                                                                                         // waiting for on going jobs
-			int n_events = ::epoll_wait( ep_fd , events.data() , events.size() , to ) ; if ( n_events<0) throw "cannot wait epoll fd"s ;
-			/**/                                                                        if (!n_events  ) break ;                             // timeout has expired
+		for(;;) {
+			int               n_events = ::epoll_wait( ep_fd , events.data() , events.size() , 2'000 ) ; if ( n_events<0) throw "cannot wait epoll fd"s ;
+			struct ::timespec now_ts   ;                                                                 ::clock_gettime( CLOCK_MONOTONIC , &now_ts ) ;
+			now_ms = now_ts.tv_sec*1'000 + now_ts.tv_nsec/1'000'000 ;
+			if (n_events) {
+				last_event_ms    = now_ms ;
+				wait_first_event = false  ;
+			} else {                                                                                                                         // timeout has expired
+				if ( !wait_first_event && for_lmake && now_ms-last_event_ms>LmakeTimeoutMs ) break ;
+			}
+			Job::s_refresh(now_ms) ;
 			//
 			int events_sz = events.size() ;
 			for( int i=0 ; i<n_events ; i++ ) {
 				::epoll_event const& event = events[i] ;
-				if (event.data.fd==master_fd) {   
-					int           job_fd      =    ::accept4( master_fd , nullptr/*addr*/ , nullptr/*addrlen*/ , SOCK_CLOEXEC ) ;
-					::pair        it_inserted =    jobs.try_emplace(job_fd)                                                     ; if (!it_inserted.second) throw "cannot insert job in book-keeping"s ;
-					Job&          job         =    it_inserted.first->second                                                    ;
+				if (event.data.fd==master_fd) {
+					int           job_fd      = ::accept4( master_fd , nullptr/*addr*/ , nullptr/*addrlen*/ , SOCK_CLOEXEC ) ;
+					::pair        it_inserted = jobs.try_emplace(job_fd)                                                     ; if (!it_inserted.second) throw "cannot insert job in book-keeping"s ;
+					Job&          job         = it_inserted.first->second                                                    ;
 					::epoll_event e           { .events=EPOLLIN , .data{.fd=job_fd} }                                        ;
 					if (::epoll_ctl( ep_fd , EPOLL_CTL_ADD , job_fd , &e )!=0) throw "cannot add new job to epoll"s ;
 					job.send_reply(job_fd) ;
 					events_sz++ ;
-					if (n_wait_jobs) n_wait_jobs-- ;
 				} else {
 					auto it = jobs.find(event.data.fd) ; if (it==jobs.end()) throw "cannot retreive job in book-keeping"s ;
 					if (::epoll_ctl( ep_fd , EPOLL_CTL_DEL , event.data.fd , nullptr )!=0) throw "cannot remove done job from epoll"s ;
@@ -639,9 +711,10 @@ Consumer tracee(::string dir_name={}) {
 void self_test() {
 	::string msg ;
 	try {
-		::string          dir_name = get_file_name("test_dir")      ;
-		Job               job      ;
-		RingBuf<Consumer> ring_buf { job.job_id , job.ring_buf_fd } ;
+		::string          dir_name    = get_file_name("test_dir")  ;
+		Job               job         ;
+		int               ring_buf_fd = ::dup(job.ring_buf_fd)     ;
+		RingBuf<Consumer> ring_buf    { job.job_id , ring_buf_fd } ;
 		//
 		::filesystem::remove_all( dir_name                ) ;
 		::mkdir                 ( dir_name.c_str() , 0777 ) ;

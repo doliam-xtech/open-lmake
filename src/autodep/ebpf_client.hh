@@ -34,14 +34,14 @@ namespace EbpfDaemon {
 	inline std::string get_sock_name(                      ) { return get_file_name("sock") ; }
 
 	struct RingBufBase {
-		static void s_start_job(                                                     ) ; // called by top level job thread
-		static void s_add_root ( EbpfRootInfo , std::string const& , bool add_uphill ) ; // called from tracer
+		static void s_start_job(                                                     ) ;        // called by top level job thread
+		static void s_add_root ( EbpfRootInfo , std::string const& , bool add_uphill ) ;        // called from tracer
 		// statics
 		std::string s_mk_path(std::string_view) ;
 	public :
 		// cxtors & co
 		RingBufBase(                  ) = default ;
-		RingBufBase(RingBufBase const&) = delete  ;                                                     // not copyable (move may be implemented by taking care of fd's)
+		RingBufBase(RingBufBase const&) = delete  ;                                             // not copyable (move may be implemented by taking care of fd's)
 		RingBufBase( EbpfJobId jid , int rbfd ) : job_id{jid} , _ring_buf_fd{rbfd} { init() ; }
 		~RingBufBase() ;
 		void init() ;
@@ -101,13 +101,13 @@ namespace EbpfDaemon {
 			if (sz<sizeof(EbpfEventHdr)) throw "event too short"s ;
 			//
 			EbpfEventHdr const& hdr = *static_cast<EbpfEventHdr const*>(data) ;
+			if (_done) throw "event received after done" ;
 			switch (hdr.kind) {
 				case EBPF_JOB_START : _started = true ; break ;
 				case EBPF_JOB_END   :  _done   = true ; break ;
 				default             : ;
 			}
-			if (!_started) return ;                                                       // in case ring buffer is recycled, there may be scories from previous job
-			if (_done    ) return ;                                                       // in case of multi-threads/multi-process, there may be scories after the top-level process as exited
+			if (!_started) throw "event received before start" ;
 			switch (hdr.kind) {
 				case EBPF_JOB_START    :
 				case EBPF_PROC_START   :

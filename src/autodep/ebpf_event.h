@@ -233,9 +233,9 @@ typedef struct {
 
 // START_OF_VERSIONING EBPF
 typedef struct {
-	uint64_t   version        ;              // ensure job_exec speaks to the right filter
-	EbpfJobId  job_id         ;
-	bool       readdir_ok     ;
+	uint64_t   version    ;                  // ensure job_exec speaks to the right filter
+	EbpfJobId  job_id     ;
+	bool       readdir_ok ;
 } EbpfMagicReqRegister ;
 typedef struct {
 	int          fd        ;
@@ -351,11 +351,11 @@ static inline bool _open_do_write (int flags) { return !(flags&O_PATH     ) && (
 
 // only necessary on ebpf side, but must be published as skeleton will refer it
 typedef struct {
-	uint64_t      fnv_seed1  ; // intialized to a random value at start of job
-	uint64_t      fnv_seed2  ; // intialized to a random value at start of job
-	volatile bool overflow   ; // true if an event could not be reported
-	bool          readdir_ok ;
-	bool          is_overlay ; // true if any root_tab entry has is_overlay
+	uint64_t fnv_seed1  ; // intialized to a random value at start of job
+	uint64_t fnv_seed2  ; // intialized to a random value at start of job
+	uint64_t seq_id     ; // a sure job identifier
+	bool     readdir_ok ;
+	bool     is_overlay ; // true if any root_tab entry has is_overlay
 } EbpfJobInfo ;
 
 #endif
