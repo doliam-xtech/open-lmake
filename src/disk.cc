@@ -6,6 +6,7 @@
 #include <endian.h>
 
 #include "hash.hh"
+#include "time.hh"
 
 #include "disk.hh"
 
@@ -385,19 +386,21 @@ namespace Disk {
 	}
 
 	void rename( FileRef src , FileRef dst , _CreatAction action ) {
+		static constexpr uint8_t BusyRetryCnt = 10                ;
+		static constexpr Delay   BusyRetryDly { New , 1'000'000 } ;                                                                     // 1ms
 		if (action.sync_guard) {
 			action.sync_guard->update(src) ;
 			action.sync_guard->change(dst) ;
 		}
-		int retried = false ;
+		uint8_t busy_retry_cnt = BusyRetryCnt ;
+		bool    made_dir       = false        ;
 	Retry :
 		int rc = ::renameat( src.at , src.file.c_str() , dst.at , dst.file.c_str() ) ;
 		if (rc!=0) {
-			if ( errno==ENOENT && !retried && action.mk_dir ) {
-				dir_guard( dst , action ) ;                     // hope error is due to destination (else penalty is just retrying once, not a big deal)
-				retried = true ;
-				goto Retry ;
-			}
+			switch (errno) {
+				case EBUSY  : if ( busy_retry_cnt             ) { BusyRetryDly.sleep_for()  ; busy_retry_cnt-- ; goto Retry ; } break ; // error may disappear spontaneously
+				case ENOENT : if ( !made_dir && action.mk_dir ) { dir_guard( dst , action ) ; made_dir = true  ; goto Retry ; } break ; // hope error is due to destination
+			DN}
 			throw cat("cannot rename (",StrErr(),") ",src," into ",dst) ;
 		}
 	}

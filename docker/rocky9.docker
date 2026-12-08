@@ -18,7 +18,7 @@ RUN \
 			groff m4                     \
 			python3 python3-devel        \
 			wget                         \
-			#optional
+			# optional
 			gcc-toolset-12 gcc-toolset-12-libstdc++-devel                    \
 			gcc-toolset-12-libstdc++-devel.i686 glibc-devel.i686 libgcc.i686 \
 			pcre2 pcre2-devel                                                \

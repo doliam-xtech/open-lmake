@@ -24,12 +24,11 @@ RUN \
 			gdb          \
 			libpcre2-dev \
 			libslurm-dev \
+			libzstd-dev  \
 			python3-venv \
-			#
-			## necessary to build and install debian package
+			# necessary to build and install debian package
 			dh-make devscripts debhelper equivs apparmor dh-apparmor \
 			ed                                                       \
-			libzstd-dev                                              \
 			sudo                                                     \
 	&&	update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-16 100 \
 	&&	update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-16 100 \

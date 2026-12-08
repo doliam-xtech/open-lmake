@@ -299,13 +299,18 @@ M port to Darwin
 * OPTIMIZATIONS
 ****************************************************************************************************
 
-* optimize ptrace & seccomp cwd management
-	- cache cwd as for ld_preload/ld_audit
-	- beware that in ptrace/seccomp, there is a Record instance for each thread, not for each process
-* use copy-ref when possible :
-	- cache upload/download when a single file and no compression
+* use reflink (cf ioctl_ficlonerange(2)) when possible :
+	- cache upload/download
+		- when no compression
+		- for targets whose size>4k
 	- when uniquify
 	- cases are exceptionnal, maybe not worthwhile
+* use hard links for cache upload/download
+	- if copy-ref not supported
+	- when no compression
+	- for targets whose size>4k
+	- check mtime as a user could modify file without telling anyone
+	- check access permissions
 * avoid computing deps on disk for cached jobs
 	- make status is enough as downloading does not require deps on disk
 	- split a cache.download() into :
