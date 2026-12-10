@@ -56,12 +56,20 @@ static constexpr char Bash[] = "/bin/bash" ;
 //
 
 void quarantine( ::string const& file , SyncGuard* sync_guard ) {
-	if (!FileInfo(file).tag()) return ;
+	FileInfo fi { file } ; if (!fi.tag()) return ;
 	//
 	::string qf = cat(AdminDirS,"quarantine/",file) ;
 	try {
-		unlnk (        qf , {.dir_ok=true,.force=true,.sync_guard=sync_guard} ) ;
-		rename( file , qf , {             .force=true,.sync_guard=sync_guard} ) ;
+		unlnk( qf , {.dir_ok=true,.force=true,.sync_guard=sync_guard} ) ;
+		try {
+			rename( file , qf , {.force=true,.sync_guard=sync_guard} ) ;
+		} catch (::string const&) {
+			// beegfs refuses to rename to another dir (EBUSY) a file that it deems open, for up to 1mn if its writer was killed while closing it, but such a file can be read and unlinked
+			if (fi.tag()==FileTag::Dir) throw ;
+			cpy  ( file , qf , {.force=true,.sync_guard=sync_guard} ) ;
+			touch( qf , fi.date , {         .sync_guard=sync_guard} ) ; // as with rename, keep date
+			unlnk( file , {                 .sync_guard=sync_guard} ) ;
+		}
 	} catch (::string const& e) {
 		throw cat("cannot quarantine : ",e) ;
 	}
