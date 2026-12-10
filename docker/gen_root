@@ -1,0 +1,21 @@
+#!/bin/bash -e
+# This file is part of the open-lmake distribution (git@github.com:doliam-xtech/open-lmake.git)
+# Copyright (c) 2023-2026 Doliam
+# This program is free software: you can redistribute/modify under the terms of the GPL-v3 (https://www.gnu.org/licenses/gpl-3.0.html).
+# This program is distributed WITHOUT ANY WARRANTY, without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+set -o pipefail
+
+container=${1}_container
+cache_dir=../docker_roots
+
+crc=$(docker export $container | md5sum) ; crc=${crc%% *}
+root=$cache_dir/$crc
+
+[ -d $root ] || {
+	mkdir -p $root
+	docker export $container | tar -xf - -C $root
+	chmod -R a-w $root
+}
+
+echo $(realpath $root)

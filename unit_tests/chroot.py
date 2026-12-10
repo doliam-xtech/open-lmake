@@ -11,7 +11,7 @@ host_len = 10
 import lmake
 
 root = dn(dn(dn(lmake.__file__)))
-def image_root        (os) : return f'{dn(root)}/dockers/{os}'
+def image_root        (os) : return open(f'{root}/docker/{os}/root').read().strip()
 def lmake_install_root(os) : return f'{dn(root)}/open-lmake-{os}'
 
 if __name__!='__main__' :

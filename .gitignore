@@ -90,6 +90,11 @@ gcov/
 # tarball
 /lmake.tar.gz
 
+# docker
+/docker/*/docker_stamp
+/docker/*/dockerfile
+/docker/*/root
+
 # debian
 /open-lmake_*
 /open-lmake-*/

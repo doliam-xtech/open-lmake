@@ -49,10 +49,10 @@ template<class I> static I _mk_int( Object const& o , ::string const& arg_name={
 }
 
 static ::vector_s _get_files(Tuple const& py_args) {
-	::vector_s res  ;
+	::vector_s res ;
 	//
 	auto push = [&](Object const& o) {
-		if (+o) res.push_back(*o.str()) ;
+		if (+o) res.push_back(o.template as_a<Str>()) ;
 	} ;
 	//
 	if (py_args.size()==1) {
@@ -84,8 +84,8 @@ static Ptr<> _depend( Tuple const& py_args , Dict const& py_kwds ) {
 			/**/       if (key=="regexpr"        ) {          regexpr     =  val          ; continue ; } break ;
 			case 'v' : if (key=="verbose"        ) {          verbose     =  val          ; continue ; } break ;
 		DN}
-		if      (can_mk_enum<Dflag     >(key)) { if ( Dflag      df =mk_enum<Dflag     >(key) ; df<Dflag::NDyn ) { ad.flags.dflags      .set(df ,val) ; continue ; } }
-		else if (can_mk_enum<ExtraDflag>(key)) {      ExtraDflag edf=mk_enum<ExtraDflag>(key) ;                    ad.flags.extra_dflags.set(edf,val) ; continue ;   }
+		if      (can_mk_enum<Dflag     >(key)) { Dflag      df =mk_enum<Dflag     >(key) ; if (df<Dflag::NDyn) { ad.flags.dflags      .set(df ,val) ; continue ; } }
+		else if (can_mk_enum<ExtraDflag>(key)) { ExtraDflag edf=mk_enum<ExtraDflag>(key) ;                       ad.flags.extra_dflags.set(edf,val) ; continue ;   }
 		throw "unexpected keyword arg "+key ;
 	}
 	//
@@ -132,10 +132,10 @@ static void _target( Tuple const& py_args , Dict const& py_kwds ) {
 			case 'r' : if (key=="regexpr"        ) { regexpr   =    val ; continue ; } break ;
 			case 'w' : if (key=="write"          ) { ad.write  = No|val ; continue ; } break ;
 		DN}
-		if      (can_mk_enum<Tflag     >(key)) { if ( Tflag      tf =mk_enum<Tflag     >(key) ; tf<Tflag::NDyn ) { ad.flags.tflags      .set(tf ,val) ; continue ; } }
-		else if (can_mk_enum<ExtraTflag>(key)) {      ExtraTflag etf=mk_enum<ExtraTflag>(key) ;                    ad.flags.extra_tflags.set(etf,val) ; continue ;   }
-		else if (can_mk_enum<Dflag     >(key)) { if ( Dflag      df =mk_enum<Dflag     >(key) ; df<Dflag::NDyn ) { ad.flags.dflags      .set(df ,val) ; continue ; } }
-		else if (can_mk_enum<ExtraDflag>(key)) {      ExtraDflag edf=mk_enum<ExtraDflag>(key) ;                    ad.flags.extra_dflags.set(edf,val) ; continue ;   }
+		if      (can_mk_enum<Tflag     >(key)) { Tflag      tf =mk_enum<Tflag     >(key) ; if (tf<Tflag::NDyn) { ad.flags.tflags      .set(tf ,val) ; continue ; } }
+		else if (can_mk_enum<ExtraTflag>(key)) { ExtraTflag etf=mk_enum<ExtraTflag>(key) ;                       ad.flags.extra_tflags.set(etf,val) ; continue ;   }
+		else if (can_mk_enum<Dflag     >(key)) { Dflag      df =mk_enum<Dflag     >(key) ; if (df<Dflag::NDyn) { ad.flags.dflags      .set(df ,val) ; continue ; } }
+		else if (can_mk_enum<ExtraDflag>(key)) { ExtraDflag edf=mk_enum<ExtraDflag>(key) ;                       ad.flags.extra_dflags.set(edf,val) ; continue ;   }
 		throw "unexpected keyword arg "+key ;
 	}
 	//    vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv

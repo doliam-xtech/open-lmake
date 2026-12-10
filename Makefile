@@ -128,6 +128,7 @@ HIDDEN_CC_FLAGS := -ftabstop=4 -ftemplate-backtrace-limit=0 -pedantic -fvisibili
 # - P      : -pg
 # - C      : coverage (not operational yet)
 # - E      : use ebpf if available
+# - X      : test chroot (requires foreign lmake installs)
 LTO_FLAGS        := -O3 $(if $(findstring gcc,$(CXX_FLAVOR) ) , -flto=2 , -flto )
 EXTRA_LINK_FLAGS :=
 EXTRA_LINK_FLAGS := $(if $(findstring O4,$(LMAKE_FLAGS) ) , $(LTO_FLAGS) , $(EXTRA_LINK_FLAGS)     )
@@ -312,7 +313,7 @@ LMAKE_BIN_FILES    := $(filter bin/%,$(LMAKE_FILES))
 LMAKE_DBG_FILES    :=                                # this variable is progressively completed
 LMAKE_DBG_FILES_32 :=                                # .
 
-DOCKER_FILES := $(filter docker/%.docker,$(SRCS))
+DOCKER_FILES := $(if $(findstring X, $(LMAKE_FLAGS) ) , $(filter docker/%/descr.py,$(SRCS)) )
 
 LMAKE_ALL_FILES     := $(LMAKE_FILES) $(LMAKE_DOC_FILES)
 LMAKE_ALL_FILES_DBG := $(LMAKE_ALL_FILES) $(LMAKE_BIN_FILES)
@@ -879,6 +880,8 @@ TEST_POSTLUDE = \
 	else ( cat $@.out $@.err ; exit 1                                                                        ) ; \
 	fi ;
 
+unit_tests/chroot.dir/tok : DOCKER
+
 %.dir/tok : %.py $(LMAKE_FILES) _lib/ut.py
 	@echo py test to $@
 	@$(TEST_PRELUDE)
@@ -954,16 +957,25 @@ lmake_env/tok : $(LMAKE_ALL_FILES) lmake_env/stamp lmake_env/Lmakefile.py
 # dockers
 #
 
-DOCKER : $(DOCKER_FILES)
-	@for df in $^ ; do                                                     \
-		d=$${df%.docker}                                                 ; \
-		d=$${d##*/}                                                      ; \
-		echo                                                             ; \
-		echo '*'                                                         ; \
-		echo '*' build docker $$d from $$df                              ; \
-		echo '*'                                                         ; \
-		$(SUDO) -p "docker build $$d" docker build -f $$df -t $$d docker ; \
-	done
+%/dockerfile : %/descr.py docker/gen_dockerfile.py
+	@echo generate docker file $@
+	@PYTHONPATH= $(PYTHON) docker/gen_dockerfile.py $< >$@
+
+%/docker_stamp : %/dockerfile
+	@echo build docker $(*F)
+	@$(SUDO) -p "docker build $(*F)" bash -c ' \
+			docker rm     $(*F)_container              \
+		;	docker build  -f $< -t $(*F) $(*D)         \
+		&&	docker create --name $(*F)_container $(*F) \
+	'
+	@>$@
+
+%/root : %/docker_stamp docker/gen_root
+	@echo generate docker root fs $@
+	@rm -f $@
+	@r=$$($(SUDO) -p "generate docker root fs $@" docker/gen_root $(*F)) ; [ "$$r" ] && echo "$$r" >$@
+
+DOCKER : $(DOCKER_FILES:%/descr.py=%/root)
 
 #
 # doc
