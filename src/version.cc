@@ -4,7 +4,7 @@ namespace Version {
 	uint64_t    constexpr Codec = 3       ; // 14f6466440812eb056085e97f4b8bcb7
 	uint64_t    constexpr Repo  = 73      ; // e45d7a0cc9c03763e5e1f2f7b7e006fd
 	uint64_t    constexpr Job   = 39      ; // afb483aeb5822d93e10926e1cb0634aa
-	uint64_t    constexpr Ebpf  = 5       ; // f4081dbe5471da30b7fc91b0044f94e8
+	uint64_t    constexpr Ebpf  = 6       ; // d0fe1a2098c9faf3efe8912587e14d2c
 	const char* const     Major = "26.12" ;
 	uint64_t    constexpr Tag   = 0       ;
 }
@@ -3132,7 +3132,7 @@ namespace Version {
 //	// END_OF_VERSIONING
 
 // *******************************************
-// * Ebpf : f4081dbe5471da30b7fc91b0044f94e8 *
+// * Ebpf : d0fe1a2098c9faf3efe8912587e14d2c *
 // *******************************************
 //
 //// START_OF_VERSIONING EBPF
@@ -3179,8 +3179,8 @@ namespace Version {
 //	,	EBPF_MAGIC_F_FORBIDDEN_OK = 1<<1
 //	} EbpfMagicFlag ;
 //	typedef struct {
-//		uint64_t       version     ;             // ensure job_exec speaks to the right filter
 //		EbpfJobId      job_id      ;
+//		uint64_t       cookie[2]   ; // ensure register comes from process connected to daemon
 //		EbpfMagicFlags magic_flags ;
 //	} EbpfMagicReqRegister ;
 //	typedef struct {

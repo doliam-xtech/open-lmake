@@ -32,25 +32,30 @@ namespace EbpfDaemon {
 	/**/   std::string get_file_name(std::string const& sfx) ;
 	inline std::string get_sock_name(                      ) { return get_file_name("sock") ; }
 
+	struct Reply {
+		EbpfJobId job_id    = 0  ;
+		uint64_t  cookie[2] = {} ;
+	} ;
+
 	struct RingBufBase {
-		static void s_start_job() ;                                                           // called by top level job thread
-		static void s_finalize () ;                                                           // called by tracer
+		static void s_start_job() ;                                                                                              // called by top level job thread
+		static void s_finalize () ;                                                                                              // called by tracer
 		// statics
 		std::string s_mk_path(std::string_view) ;
 	public :
 		// cxtors & co
 		RingBufBase(                  ) = default ;
-		RingBufBase(RingBufBase const&) = delete  ;                                           // not copyable (move may be implemented by taking care of fd's)
-		RingBufBase( EbpfJobId jid , int rbfd , EbpfMagicFlags mfs=0 ) : job_id{jid} , magic_flags{mfs} , _ring_buf_fd{rbfd} { init() ; }
+		RingBufBase(RingBufBase const&) = delete  ;                                                                              // not copyable (move may be implemented by taking care of fd's)
+		RingBufBase( Reply r , int rbfd , EbpfMagicFlags mfs=0 ) : reply{r} , magic_flags{mfs} , _ring_buf_fd{rbfd} { init() ; }
 		~RingBufBase() ;
 		void init() ;
 		bool operator+() const { return _ring_buf_fd>=0 ; }
 		bool operator!() const { return !+*this         ; }
 		// services
 		bool/*ok*/ connect_to_daemon(                                                     ) ;
-		void       add_root         ( EbpfRootInfo , std::string const& , bool add_uphill ) ; // called from tracer
+		void       add_root         ( EbpfRootInfo , std::string const& , bool add_uphill ) ;                                    // called from tracer
 		// data
-		EbpfJobId      job_id      = 0 ;
+		Reply          reply       ;
 		EbpfMagicFlags magic_flags = 0 ;
 	protected :
 		int _ring_buf_fd = -1 ;
@@ -77,7 +82,7 @@ namespace EbpfDaemon {
 	public :
 		RingBuf(              ) = default ;
 		RingBuf(RingBuf const&) = delete  ;                                                                          // not copyable nor movable (this is recorded inside _ring_buf as its ctx)
-		RingBuf( EbpfJobId jid , int rbfd , EbpfMagicFlags mfs=0 ) : RingBufBase{jid,rbfd,mfs} { init() ; }
+		RingBuf( Reply r , int rbfd , EbpfMagicFlags mfs=0 ) : RingBufBase{r,rbfd,mfs} { init() ; }
 		~RingBuf() {
 			if (epoll_fd!=-1) ::close            (epoll_fd ) ;
 			if (_ring_buf   ) ::ring_buffer__free(_ring_buf) ;
@@ -99,11 +104,11 @@ namespace EbpfDaemon {
 		}
 		void finalize() {
 			using namespace std::string_literals ;
-			consume       () ; // ensure no ring buffer overflow to report ring buffer overflow
-			s_finalize    () ; // report if overflow occured and block activity
+			consume       () ;                                                                                       // ensure no ring buffer overflow to report ring buffer overflow
+			s_finalize    () ;                                                                                       // report if overflow occured and block activity
 			kill_surviving() ;
-			consume       () ; // flush
-			if (!no_overflow) throw "ebpf missing overflow info"s ; // ensure overflow was reported
+			consume       () ;                                                                                       // flush
+			if (!no_overflow) throw "ebpf missing overflow info"s ;                                                  // ensure overflow was reported
 		}
 	private :
 		void _handle_event( void* data , size_t sz ) {
@@ -154,11 +159,11 @@ namespace EbpfDaemon {
 		Consumer consumer    ;
 		bool     no_overflow = false ;
 	private :
-		::ring_buffer*                         _ring_buf   = nullptr ;
-		std::unordered_map<uint32_t,ThreadCtx> _ctxs       ;                                                                   // context of currently handled syscall
-		std::unordered_set<pid_t>              _to_wake_up ;                                                                   // pids to wake up when ring_buffer has enough room
-		std::string                            _msg        ;
-		pid_t                                  _job        = 0       ;
+		::ring_buffer*                      _ring_buf   = nullptr ;
+		std::unordered_map<pid_t,ThreadCtx> _ctxs       ;                                                                      // context of currently handled syscall
+		std::unordered_set<pid_t>           _to_wake_up ;                                                                      // pids to wake up when ring_buffer has enough room
+		std::string                         _msg        ;
+		pid_t                               _job        = 0       ;
 	} ;
 
 }

@@ -45,30 +45,37 @@ typedef uint8_t  EbpfMagicFlags ;
 #define EBPF_NAME_MAX             255
 #define EBPF_O_ACCMODE           000000003
 #define EBPF_O_CREAT             000000100
-#define EBPF_O_DIRECTORY         000200000
 #define EBPF_O_EXCL              000000200
-#define EBPF_O_NOFOLLOW          000400000
 #define EBPF_O_PATH              010000000
 #define EBPF_O_RDONLY            000000000
-#define EBPF_O_TMPFILE           020200000
 #define EBPF_O_TRUNC             000001000
 #define EBPF_O_WRONLY            000000001
-#define EBPF_PATH_MAX            4096
-#define EBPF_RENAME_EXCHANGE       0x2
-#define EBPF_RENAME_NOREPLACE      0x1
-#define EBPF_SIGCONT               18
-#define EBPF_SIGKILL                9
-#define EBPF_SIGSTOP               19
-#define EBPF_STATX_MODE            0x2u
-#define EBPF_STATX_SIZE          0x200u
-#define EBPF_STATX_TYPE            0x1u
-#define EBPF_S_IFDIR             0040000
-#define EBPF_S_IFMT              0170000
-#define EBPF_S_IFLNK             0120000
-#define EBPF_S_IFREG             0100000
-#define EBPF_S_IXALL             0000111
-#define EBPF_X_OK                1          // access syscall family
-#define EBPF_X32_SYSCALL_BIT     0x40000000 // syscall is done with the x32 ABI
+#if defined(__aarch64__) || defined(__arm__) || defined(TARGET_ARCH_aarch64) || defined(TARGET_ARCH_arm)
+	#define EBPF_O_DIRECTORY 000040000
+	#define EBPF_O_NOFOLLOW  000100000
+#elif defined(__x86_64__) || defined(__i386__) || defined(TARGET_ARCH_x86_64) || defined(TARGET_ARCH_i386)
+	#define EBPF_O_DIRECTORY 000200000
+	#define EBPF_O_NOFOLLOW  000400000
+#else
+	#error "unsupported architecture"
+#endif
+#define EBPF_O_TMPFILE        (020000000|O_DIRECTORY)
+#define EBPF_PATH_MAX         4096
+#define EBPF_RENAME_EXCHANGE    0x2
+#define EBPF_RENAME_NOREPLACE   0x1
+#define EBPF_SIGCONT            18
+#define EBPF_SIGKILL             9
+#define EBPF_SIGSTOP            19
+#define EBPF_STATX_MODE         0x2u
+#define EBPF_STATX_SIZE       0x200u
+#define EBPF_STATX_TYPE         0x1u
+#define EBPF_S_IFDIR          0040000
+#define EBPF_S_IFMT           0170000
+#define EBPF_S_IFLNK          0120000
+#define EBPF_S_IFREG          0100000
+#define EBPF_S_IXALL          0000111
+#define EBPF_X_OK             1          // access syscall family
+#define EBPF_X32_SYSCALL_BIT  0x40000000 // syscall is done with the x32 ABI
 
 #ifdef __cplusplus
 	static_assert( EBPF_AT_FDCWD            == AT_FDCWD            ) ;
@@ -109,7 +116,9 @@ typedef uint8_t  EbpfMagicFlags ;
 	static_assert( EBPF_S_IFREG         == S_IFREG                   ) ;
 	static_assert( EBPF_S_IXALL         == (S_IXUSR|S_IXGRP|S_IXOTH) ) ;
 	static_assert( EBPF_X_OK            == X_OK                      ) ;
-	static_assert( EBPF_X32_SYSCALL_BIT == __X32_SYSCALL_BIT         ) ;
+	#ifdef __X32_SYSCALL_BIT // only for x86
+		static_assert( EBPF_X32_SYSCALL_BIT == __X32_SYSCALL_BIT ) ;
+	#endif
 #else
 	#define RING_BUF_SZ     EBPF_RING_BUF_SZ
 	#define RING_BUF_MARGIN EBPF_RING_BUF_MARGIN
@@ -242,8 +251,8 @@ typedef enum {
 ,	EBPF_MAGIC_F_FORBIDDEN_OK = 1<<1
 } EbpfMagicFlag ;
 typedef struct {
-	uint64_t       version     ;             // ensure job_exec speaks to the right filter
 	EbpfJobId      job_id      ;
+	uint64_t       cookie[2]   ; // ensure register comes from process connected to daemon
 	EbpfMagicFlags magic_flags ;
 } EbpfMagicReqRegister ;
 typedef struct {
@@ -356,17 +365,16 @@ typedef struct {
 } EbpfEvent ;
 // END_OF_VERSIONING
 
-static inline bool _open_dir      (int flags) { return  (flags&O_DIRECTORY) || (  (flags&O_TMPFILE)                                ) ; }
+static inline bool _open_dir      (int flags) { return  (flags&O_DIRECTORY) ||    (flags&O_TMPFILE)                                  ; }
 static inline bool _open_no_follow(int flags) { return  (flags&O_NOFOLLOW ) || (  (flags&O_CREAT  ) && (flags&O_EXCL)              ) ; }
 static inline bool _open_do_stat  (int flags) { return  (flags&O_PATH     ) || ( !(flags&O_CREAT  ) || (flags&O_EXCL)              ) ; } // sensitive to existence
-static inline bool _open_do_read  (int flags) { return !(flags&O_PATH     ) && ( !(flags&O_TRUNC  )                                ) ; } // even if we cant read, file may depend on previous content
+static inline bool _open_do_read  (int flags) { return !(flags&O_PATH     ) &&   !(flags&O_TRUNC  )                                  ; } // even if we cant read, file may depend on previous content
 static inline bool _open_do_write (int flags) { return !(flags&O_PATH     ) && (  (flags&O_TRUNC  ) || (flags&O_ACCMODE)!=O_RDONLY ) ; }
 
-// only necessary on ebpf side, but must be published as skeleton will refer it
 typedef struct {
-	uint64_t       fnv_seed1   ; // intialized to a random value at start of job
-	uint64_t       fnv_seed2   ; // intialized to a random value at start of job
+	uint64_t       cookie[2]   ; // intialized to a random value at start of job by daemon
 	EbpfMagicFlags magic_flags ;
+	int            ns_lvl      ; // namespace level of tracer to retrieve pid/tid
 	bool           is_overlay  ; // true if any root_tab entry has is_overlay
 	bool           finalizing  ; // true if job is being finalized
 	volatile bool  overflow    ; // true if ring buffer overflowed

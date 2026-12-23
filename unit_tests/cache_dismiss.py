@@ -72,7 +72,10 @@ else :
 		for _ in range(100) :
 			pid = mrkr('CACHE/LMAKE/server')[1]
 			if not pid        : return
-			if not alive(pid) : raise RuntimeError(f'lcache_server crashed after {after}')
+			if not alive(pid) :
+				pid = mrkr('CACHE/LMAKE/server')[1] # recheck in case lcache_server died after pid has been acquired
+				if not pid : return
+				raise RuntimeError(f'lcache_server crashed after {after}')
 			time.sleep(0.1)
 		raise RuntimeError(f'lcache_server still alive 10s after {after}')
 

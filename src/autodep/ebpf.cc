@@ -136,7 +136,7 @@ private :
 			/**/             ad.accesses |= Access::Lnk                ;
 		}
 		if (hdr.flags&EBPF_F_SEEN_LNK) {
-			RealPath::SolveReport sr = consumer.rp.solve( real , hdr.flags&EBPF_F_NO_FOLLOW ) ;
+			RealPath::SolveReport sr = consumer.rp.solve( mk_glb(real,ade.repo_root_s) , hdr.flags&EBPF_F_NO_FOLLOW ) ;
 			real = ::move(sr.real    ) ;
 			loc  =        sr.file_loc  ;
 		} else {
@@ -160,9 +160,12 @@ private :
 	}
 	void _set_view_idx( EbpfEventHdr const& hdr , bool escaped ) {
 		AutodepEnv const& ade = Record::s_autodep_env() ;
-		if ( hdr.root_id==EBPF_ROOT_ID_ABS || escaped ) {
+		if ( hdr.root_id==EBPF_ROOT_ID_ABS || escaped || !(hdr.flags&EBPF_F_CANON) ) {
 			for( size_t i : iota(ade.views_s.size()) )
-				if (real.starts_with(ade.views_s[i].first)) { view_idx = i ; break ; }
+				if ( +ade.views_s[i].second && real.starts_with(ade.views_s[i].first) ) {
+					view_idx = i ;
+					break ;
+				}
 		} else if (hdr.root_id>=+EBPF_ROOT_ID_SRC_DIR+ade.src_dirs_s.size()) {
 			view_idx = hdr.root_id - (+EBPF_ROOT_ID_SRC_DIR+ade.src_dirs_s.size()) ;
 		}
@@ -226,11 +229,12 @@ void AutodepEbpf::Consumer::handle_event( ThreadCtx const& ctx , EbpfEventHdr co
 				fd_src.ad.accesses = ~Accesses() ;                                                                     // process one-way rename
 				fd_dst.ad.accesses = {}          ;                                                                     // .
 			}
-			if ( (hdr.flags&EBPF_F_OK) && fd_dst.fi.tag()==FileTag::Dir ) {                                            // if not ok, we did not actually read nor wrote any sub-file
-				SWEAR( hdr.flags==EBPF_F_STOP , hdr.kind,fd_src.real,fd_dst.real ) ;                                   // ensure dst is not modified until we have walked it
+			bool is_dir = fd_src.fi.tag()==FileTag::Dir || fd_dst.fi.tag()==FileTag::Dir ;                             // capture may occur before or after syscall
+			if ( (hdr.flags&EBPF_F_OK) && is_dir ) {                                                                   // if not ok, we did not actually read nor wrote any sub-file
+				SWEAR( hdr.flags&EBPF_F_STOP , hdr.kind,fd_src.real,fd_dst.real ) ;                                    // ensure dst is not modified until we have walked it
 				FileDigest fd_src2 = fd_src ;
 				FileDigest fd_dst2 = fd_dst ; if (hdr.kind==EBPF_RENAME) fd_dst2.ad.accesses = Access::Stat ;          // only an empty dir can be replaced with !RENAME_NO_REPLACE, so no sub-file
-				for( auto const& [f,_] : walk(fd_dst.real,TargetTags) ) {
+				for( auto const& [f,_] : walk(fd_dst.real,TargetTags) ) {                                              // in all cases, we now walk after the syscall, so walks destination
 					/**/                         fd_src2.real = fd_src.real+f  ;
 					/**/                         fd_dst2.real = fd_dst.real+f  ;
 					/**/                         fd_src2.fi   = {fd_dst2.real} ;                                       // rename has already occurred
@@ -311,9 +315,11 @@ void AutodepEbpf::init(Gather& gather) {
 	//                                                                                                                        has_sub
 	/**/                                                 abs_roots_s.emplace_back(             ade.repo_root_s  , RootInfo(New,true     ) ) ; // repo has at least admin dir
 	for( ::string const& sd_s         : ade.src_dirs_s ) abs_roots_s.emplace_back( mk_glb(sd_s,ade.repo_root_s) , RootInfo(New,false,i++) ) ; // first root_id are for source dirs
-	for( auto     const& [v_s,phys_s] : ade.views_s    )
+	for( auto     const& [v_s,phys_s] : ade.views_s    ) {
 		if ( ::any_of( phys_s , [&](::string const& p_s) { return ade.file_loc(p_s).second<=FileLoc::Dep ; } ) )
-			abs_roots_s.emplace_back( mk_glb(v_s ,ade.repo_root_s) , RootInfo(New,false/*has_sub*/,i++,phys_s.size()>1/*is_overlay*/) ) ;
+			abs_roots_s.emplace_back( mk_glb(v_s ,ade.repo_root_s) , RootInfo(New,false/*has_sub*/,i,phys_s.size()>1/*is_overlay*/) ) ;
+		i++ ;
+	}
 	//
 	// sort by size to simplify prefix detection
 	::sort( abs_roots_s , [](::pair_s<RootInfo> const& a,::pair_s<RootInfo> const& b) { return a.first.size()<b.first.size() ; } ) ;
@@ -332,6 +338,6 @@ void AutodepEbpf::init(Gather& gather) {
 	ring_buf.init() ;
 	EbpfRootInfo ext_root_info { .root_id=+EBPF_ROOT_ID_EXTERN , .is_overlay=false , .has_sub=false } ;
 	/**/                                       ring_buf.add_root( ext_root_info , ade.repo_root_s+PrivateAdminDirS , false         ) ;
-	/**/                                       ring_buf.add_root( ext_root_info , ade.tmp_dir_s                    , false         ) ;  // if within repo
+	/**/                                       ring_buf.add_root( ext_root_info , ade.tmp_dir_s                    , false         ) ;        // if within repo
 	for( auto const& [sd_s,ri] : abs_roots_s ) ring_buf.add_root( ri.root_info  , sd_s                             , ri.add_uphill ) ;
 }

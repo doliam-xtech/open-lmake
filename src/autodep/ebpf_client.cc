@@ -66,11 +66,16 @@ namespace EbpfDaemon {
 		//
 		// get info from daemon
 		//
-		::iovec  iov                           = { .iov_base=&job_id , .iov_len=sizeof(job_id)                                                                                          } ;
+		::iovec  iov                           = { .iov_base=&reply , .iov_len=sizeof(reply)                                                                                            } ;
 		char     cbuf[CMSG_SPACE(sizeof(int))] = {}                                                                                                                                       ;
 		::msghdr msg                           = { .msg_name=nullptr , .msg_namelen=0 , .msg_iov=&iov , .msg_iovlen=1 , .msg_control=cbuf , .msg_controllen=sizeof(cbuf) , .msg_flags=0 } ;
 		//
-		ssize_t msg_len = ::recvmsg( _daemon_fd , &msg , MSG_CMSG_CLOEXEC ) ; if (msg_len!=ssize_t(sizeof(job_id))) throw "no/bad reply from ebpf daemon"s ;
+		ssize_t msg_len = ::recvmsg( _daemon_fd , &msg , MSG_CMSG_CLOEXEC ) ;
+		if (msg_len!=ssize_t(sizeof(reply))) {
+			if (msg_len< 0) throw "cannot read reply from ebpf daemon : "s+::strerror(errno) ;
+			if (msg_len==0) throw "no reply from ebpf daemon"s                               ;
+			if (msg_len> 0) throw "bad reply from ebpf daemon"s                              ;
+		}
 		//
 		for( cmsghdr* cm=CMSG_FIRSTHDR(&msg) ; cm ; cm=CMSG_NXTHDR(&msg,cm) )
 			if ( cm->cmsg_level==SOL_SOCKET && cm->cmsg_type==SCM_RIGHTS ) {
@@ -85,8 +90,9 @@ namespace EbpfDaemon {
 		if (_registered) return ;
 		EbpfMagicReq req ;
 		req.proc                  = EBPF_MAGIC_REGISTER ;
-		req.register_.version     = Version::Ebpf       ;
-		req.register_.job_id      = job_id              ;
+		req.register_.job_id      = reply.job_id        ;
+		req.register_.cookie[0]   = reply.cookie[0]     ;
+		req.register_.cookie[1]   = reply.cookie[1]     ;
 		req.register_.magic_flags = magic_flags         ;
 		_magic_req(req) ;
 		_registered = true ;
