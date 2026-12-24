@@ -470,19 +470,20 @@ namespace Engine {
 			if (ri.state.missing_dsk) { trace("reset",asked_reason) ; ri.reset(job) ; }
 			ri.reason |= asked_reason ;
 		}
-		ri.speculate = ri.speculate & speculate ;                                                    // cannot use &= with bit fields
+		ri.speculate = ri.speculate & speculate ;           // cannot use &= with bit fields
 		if (ri.done()) {
 			if (!reason(ri.state).need_run()) goto Wakeup ;
 			if (req.zombie()                ) goto Wakeup ;
+			if (ri.dry_run_reported         ) goto Wakeup ; // job has already been reported and nothing has changed since then as nothing is executed when dry_run
 			/**/                              goto Run    ;
 		} else {
-			if (ri.waiting()                ) goto Wait   ;                                          // we may have looped in which case stats update is meaningless and may fail()
+			if (ri.waiting()                ) goto Wait   ; // we may have looped in which case stats update is meaningless and may fail()
 			if (req.zombie()                ) goto Done   ;
-			if (job.frozen()                ) goto Run    ;                                          // ensure crc are updated, akin sources
-			if (is_infinite(special_)       ) goto Run    ;                                          // special case : Infinite's actually have no dep, just a list of node showing infinity
+			if (job.frozen()                ) goto Run    ; // ensure crc are updated, akin sources
+			if (is_infinite(special_)       ) goto Run    ; // special case : Infinite's actually have no dep, just a list of node showing infinity
 		}
 		if (ri.step()==Step::None) {
-			estimate_stats() ;                                                                       // initial guestimate to accumulate waiting costs while resources are not fully known yet
+			estimate_stats() ;                              // initial guestimate to accumulate waiting costs while resources are not fully known yet
 			ri.set_step(Step::Dep,job) ;
 			JobReasonTag jrt = {} ;
 			if      ( r->force                                                                         ) jrt = JobReasonTag::Force  ;
@@ -592,7 +593,7 @@ namespace Engine {
 					proto_seen_critical |= is_critical                       ;
 					state.reason        |= {JobReasonTag::DepOutOfDate,+dep} ;
 				} else {
-					bool dep_missing_dsk = !(query||dry_run) && may_care && !dnd.done(*cdri,NodeGoal::Dsk) ;
+					bool dep_missing_dsk = !query && may_care && !dnd.done(*cdri,NodeGoal::Dsk) ;
 					state.missing_dsk |= dep_missing_dsk                                    ;                                             // job needs this dep if it must run
 					dep_modif          = !dep.up_to_date() || (dry_run&&dri->dry_run_modif) ;                                             // when dry_run, we cant rely on actual crc
 					if ( dep_modif && status==Status::Ok ) {                                                                              // no_trigger only applies to successful jobs
@@ -613,59 +614,59 @@ namespace Engine {
 					}
 					Bool3 ok = dnd.ok() ;
 					if (ok==No) {
-						if      (!sense_err)                                                                            ok = Yes ;
-						else if (dry_run   ) { Job dcj=dnd.conform_job_tgt() ; if ( +dcj && is_ok(dcj->status)==Maybe ) ok = Yes ; } // assume dep will be correctly built
-					}
+						if      (!sense_err)                                                                                        ok = Yes ;
+						else if (dry_run   ) { Job dcj=dnd.conform_job_tgt() ; if ( +dcj && dcj->c_req_info(req).dry_run_reported ) ok = Yes ; } // if job has been reported, assume dep ...
+					}                                                                                                                            // ... will be correctly built
 					switch (ok) {
 						case No :
 							trace("dep_err",dep,dnd.status(),STR(sense_err)) ;
 							state.reason |= {JobReasonTag::DepErr,+dep} ;
 							dep_err       = RunStatus::DepError         ;
 						break ;
-						case Maybe :                                                                                                 // dep is not buidlable, check if required
-							if (dnd.status()==NodeStatus::Transient) {                                                               // dep uphill is a symlink, it will disappear at next run
+						case Maybe :                                                                // dep is not buidlable, check if required
+							if (dnd.status()==NodeStatus::Transient) {                              // dep uphill is a symlink, it will disappear at next run
 								trace("transient",dep) ;
 								state.reason |= {JobReasonTag::DepTransient,+dep} ;
 								break ;
 							}
 							if      (is_static) { trace("missing_static"  ,dep) ; state.reason |= {JobReasonTag::DepMissingStatic  ,+dep} ; dep_err = RunStatus::MissingStatic ; break ; }
 							else if (required ) { trace("missing_required",dep) ; state.reason |= {JobReasonTag::DepMissingRequired,+dep} ; dep_err = RunStatus::DepError      ; break ; }
-							dep_missing_dsk |= !(query||dry_run) && cdri->manual>=Manual::Changed ;                                  // ensure dangling are correctly handled
+							dep_missing_dsk |= !(query||dry_run) && cdri->manual>=Manual::Changed ; // ensure dangling are correctly handled
 						[[fallthrough]] ;
 						case Yes :
-							if (dep_goal==NodeGoal::Dsk) {                                                                           // if asking for disk, we must check disk integrity
-								if (!dry_run)                                                                                        // else, we assume dep will be rebuilt
-									switch(cdri->manual) {
+							if (dep_goal==NodeGoal::Dsk) {                                          // if asking for disk, we must check disk integrity
+								if ( !dry_run || cdri->manual!=Manual::Unlnked )                    // when dry_run, we assume an unlinked dep will be rebuilt, but no job can fix a dangling one ...
+									switch(cdri->manual) {                                          // ... else, we assume dep will be rebuilt
 										case Manual::Empty   :
 										case Manual::Modif   : state.reason |= {JobReasonTag::DepUnstable,+dep} ; dep_err = RunStatus::DepError ; trace("dangling",dep,cdri->manual) ; break ;
 										case Manual::Unlnked : state.reason |= {JobReasonTag::DepUnlnked ,+dep} ;                                 trace("unlnked" ,dep             ) ; break ;
 									DN}
-							} else if ( dep_modif && at_end && dep_missing_dsk ) {                                                   // dep out-of-date but we do not wait for it being rebuilt
-								dep_goal = NodeGoal::Dsk ;                                                                           // we must ensure disk integrity for detailed analysis
+							} else if ( dep_modif && at_end && dep_missing_dsk ) {                  // dep out-of-date but we do not wait for it being rebuilt
+								dep_goal = NodeGoal::Dsk ;                                          // we must ensure disk integrity for detailed analysis
 								trace("restart_dep",dep) ;
 								goto RestartDep/*BACKWARD*/ ;
 							}
 						break ;
-					DF}                                                                                                              // NO_COV
+					DF}                                                                             // NO_COV
 				}
 			Continue :
 				trace("dep",ri,dep,dep_goal,*cdri,dnd.done(*cdri)?"done":"!done",dnd.ok(),dnd.crc,dep_err,dep_modif?"mod":"!mod",state.reason,stamped_seen_critical?"stamped_critical":"") ;
 				//
 				if ( state.missing_dsk && !no_run_reason(state) ) {
-					SWEAR( !(query||dry_run) , query,dry_run ) ;                              // when query or dry_run, we cannot miss dsk
+					SWEAR( !query , query,dry_run ) ;                           // when query or dry_run, we cannot miss dsk
 					trace("restart_analysis") ;
-					SWEAR( !ri.reason , ri.reason ) ;                                         // we should have asked for dep on disk if we had a reason to run
-					ri.reason = state.reason ;                                                // record that we must ask for dep on disk
+					SWEAR( !ri.reason , ri.reason ) ;                           // we should have asked for dep on disk if we had a reason to run
+					ri.reason = state.reason ;                                  // record that we must ask for dep on disk
 					ri.reset(job) ;
 					goto RestartAnalysis/*BACKWARD*/ ;
 				}
-				SWEAR(!( +dep_err && modif && !is_static )) ;                                 // if earlier modifs have been seen, we do not want to record errors as they can be washed, unless static
-				state.proto.err      = ::max( state.proto.err   , dep_err   ) ;               // |= is forbidden for bit fields
-				state.proto.modif    =        state.proto.modif | dep_modif   ;               // .
+				SWEAR(!( +dep_err && modif && !is_static )) ;                   // if earlier modifs have been seen, we do not want to record errors as they can be washed, unless static
+				state.proto.err      = ::max( state.proto.err   , dep_err   ) ; // |= is forbidden for bit fields
+				state.proto.modif    =        state.proto.modif | dep_modif   ; // .
 				proto_seen_critical |= is_critical && (+dep_err||dep_modif)   ;
 			}
 			if (ri.waiting()                             ) goto Wait ;
-			if (sure_                                    ) sure = true ;                      // improve sure (sure is pessimistic)
+			if (sure_                                    ) sure = true ;        // improve sure (sure is pessimistic)
 			if (+(run_status=ri.state.stamped.err)       ) goto Done ;
 			if (no_run_reason(ri.state)==NoRunReason::Dep) goto Done ;
 		}
@@ -678,22 +679,23 @@ namespace Engine {
 			case NoRunReason::SubmitLoopReq  : trace("submit_loop_req" ,ri) ; status     = Status::SubmitLoop                                                ; report_loop = true ; break ;
 			case NoRunReason::SubmitLoopRule : trace("submit_loop_rule",ri) ; status     = Status::SubmitLoop                                                ; report_loop = true ; break ;
 			default : {
-				report_reason = ri.reason = reason(ri.state) ;                                // ensure we have a reason to report that we would have run if not queried
+				report_reason = ri.reason = reason(ri.state) ;                                                               // ensure we have a reason to report that we would have run if not queried
 				trace("run",ri,STR(query),STR(dry_run),pre_reason,report_reason,run_status) ;
 				if (query) goto Return ;
 				ri.dry_run_modif |= dry_run_is_modif(report_reason.tag) ;
-				if ( dry_run && !(is_req&&pre_reason.tag==JobReasonTag::New) ) {              // job representing req is executed normally once when dry_run to acquire its deps
-					if      (job.frozen()) req->would_audit_job( Color::None , JobReasonTag::Frozen , job , false/*run*/ ) ;
+				if ( dry_run && !(is_req&&pre_reason.tag==JobReasonTag::New) && !is_infinite(special_) ) {                   // job representing req is executed normally once when dry_run to ...
+					if      (job.frozen()) req->would_audit_job( Color::None , JobReasonTag::Frozen , job , false/*run*/ ) ; // ... acquire its deps, infinite jobs just report their error
 					else if (!is_req     ) req->would_audit_job( Color::None , report_reason        , job                ) ;
+					ri.dry_run_reported = true ;                                                                             // report job only once, even if it is asked again with a reason to run
 				} else {
-					if (ri.state.missing_dsk) {                                               // cant run if we are missing some deps on disk, XXX! : rework so that this never fires up
-						SWEAR( !is_infinite(special_) , special_,job ) ;                      // Infinite do not process their deps
+					if (ri.state.missing_dsk) {                          // cant run if we are missing some deps on disk, XXX! : rework so that this never fires up
+						SWEAR( !is_infinite(special_) , special_,job ) ; // Infinite do not process their deps
 						ri.reset(job) ;
 						goto RestartAnalysis/*BACKWARD*/ ;
 					}
 					bool         maybe_new_deps ;
 					bool         triggered1     ;
-					JobReasonTag rt             = ri.reason.tag ;                             // sample before _submit_plain as it may modify ri.reason
+					JobReasonTag rt             = ri.reason.tag ;        // sample before _submit_plain as it may modify ri.reason
 					if (!is_plain()) {
 						//                               vvvvvvvvvvvvvvvvvvv
 						tie(maybe_new_deps,triggered1) = _submit_special(ri) ;
@@ -702,7 +704,7 @@ namespace Engine {
 						if (maybe_new_deps) {
 							inc_submits( rt , true/*has_run*/ ) ;
 						} else {
-							ri.reason = {} ;                                                  // flash execution
+							ri.reason = {} ;                             // flash execution
 							ri.reset(job) ;
 						}
 					} else {
@@ -718,11 +720,11 @@ namespace Engine {
 						}
 						missing_rerun_report = cache_hit_info<CacheHitInfo::Miss ? MissingRerunReport::Hit : MissingRerunReport::Early ;
 					}
-					if (maybe_new_deps) {                                                     // if cached, there may be new deps, we must re-analyze
+					if (maybe_new_deps) {                                // if cached, there may be new deps, we must re-analyze
 						SWEAR(!ri.running()) ;
-						make_action  = MakeAction::End ;                                      // restart analysis as if called by end() as in case of flash execution, submit has called end()
-						asked_reason = {}              ;                                      // .
-						ri.inc_wait() ;                                                       // .
+						make_action  = MakeAction::End ;                 // restart analysis as if called by end() as in case of flash execution, submit has called end()
+						asked_reason = {}              ;                 // .
+						ri.inc_wait() ;                                  // .
 						trace("restart_full_analysis",ri) ;
 						goto RestartFullAnalysis/*BACKWARD*/ ;
 					}
@@ -735,7 +737,7 @@ namespace Engine {
 	Done :
 		SWEAR( !ri.running() && !ri.waiting() , job,ri ) ;
 		ri.set_step(Step::Done,job) ;
-		ri.reason = {} ;                                                                      // no more reason to run as analysis showed it is ok now
+		ri.reason = {} ;                                                 // no more reason to run as analysis showed it is ok now
 	Wakeup :
 		if ( auto it = req->missing_audits.find(job) ; it!=req->missing_audits.end() && !req.zombie() ) {
 			JobAudit const& ja = it->second ;

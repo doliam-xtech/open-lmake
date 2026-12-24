@@ -68,4 +68,4 @@ cmds = (
 	'''
 )
 
-extra_path = '/opt/rh/gcc-toolset-11/root/usr/bin'
+extra_path = '/opt/rh/devtoolset-11/root/usr/bin'

@@ -319,18 +319,18 @@ The points to verify are:</p>
 <p>The ebpf daemon starts and ends automatically on demand.
 Because the start-up time is about a few seconds, it is only stoopped after a few minutes of inactivity.
 The purpose is to ensure that there is no performance alteration at all when the host is busy at tasks totally unrelated to open-lmake.</p>
-<p>Alternatively, it is possible to start the daemon from systemctl. It must then be executed as <code>lmake_ebpfd daemon</code>.</p>
+<p>Alternatively, it is possible to start the daemon from systemctl. It must then be executed as <code>lmake_ebpfd</code>, without argument, so that it never stops.</p>
 <h1 id="apparmor"><a class="header" href="#apparmor">AppArmor</a></h1>
 <p>AppArmor tuning is currently only known to be required on Ubuntu starting at 24.04.</p>
 <p>If open-lmake is installed with the Debian package, there is nothing to do.
 What follows is necessary when running open-lmake from the build dir or from an untarred <code>lmake.tar.gz</code>.</p>
 <h2 id="namespaces"><a class="header" href="#namespaces">Namespaces</a></h2>
 <p>In order to implement namespace related features (the <code>lmake_view</code>, <code>repo_view</code>, <code>tmp_view</code>, <code>views</code> and <code>chroot</code> rule attributes), and if your system is configured with AppArmor,
-+sufficient permissions must be granted (the Debian package installs and activates such a profile).</p>
+sufficient permissions must be granted (the Debian package installs and activates such a profile).</p>
 <p>In that case, do the following :</p>
 <ul>
 <li>create a file <code>/etc/apparmor.d/open-lmake</code> with the following content :
-<pre><code>	abi &lt;abi/4.0&gt;
+<pre><code>	abi &lt;abi/4.0&gt;,
 	include &lt;tunables/global&gt;
 	profile open-lmake /**/{_bin/job_exec,bin/lautodep} flags=(unconfined) {
 		userns,

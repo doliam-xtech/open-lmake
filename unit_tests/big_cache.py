@@ -23,7 +23,9 @@ if __name__!='__main__' :
 
 else :
 
+	import filecmp
 	import os
+	import shutil
 	import stat
 
 	import ut
@@ -38,4 +40,6 @@ else :
 
 	ut.lmake( 'big' , hit_done=1 ) # download from cache
 
-	assert open('big').read()==open('big-bck').read()
+	assert filecmp.cmp('big','big-bck',shallow=False) # compare by blocks : reading both files as str takes 3 times their size in memory
+	os.unlink('big')                                  # big-bck is sparse, but neither big nor its copy in the cache are
+	shutil.rmtree('CACHE')                            # dont leave 4GB behind us

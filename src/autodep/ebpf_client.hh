@@ -75,13 +75,13 @@ namespace EbpfDaemon {
 	private :
 		static int _s_handle_event( void* ctx , void* data , size_t sz ) {
 			RingBuf& ring_buf = *static_cast<RingBuf*>(ctx) ;
-			try                          { ring_buf._handle_event(data,sz) ; return 0 ; }                            // ebpf ring buffer must not see the exception
-			catch (std::string const& e) { ring_buf._msg = e ;               return 1 ; }                            // so it is saved in a variable in rethrown outside consume loop
+			try                          { ring_buf._handle_event(data,sz) ; return 0 ; }           // ebpf ring buffer must not see the exception
+			catch (std::string const& e) { ring_buf._msg = e ;               return 1 ; }           // so it is saved in a variable in rethrown outside consume loop
 		}
 		// cxtors & co
 	public :
 		RingBuf(              ) = default ;
-		RingBuf(RingBuf const&) = delete  ;                                                                          // not copyable nor movable (this is recorded inside _ring_buf as its ctx)
+		RingBuf(RingBuf const&) = delete  ;                                                         // not copyable nor movable (this is recorded inside _ring_buf as its ctx)
 		RingBuf( Reply r , int rbfd , EbpfMagicFlags mfs=0 ) : RingBufBase{r,rbfd,mfs} { init() ; }
 		~RingBuf() {
 			if (epoll_fd!=-1) ::close            (epoll_fd ) ;
@@ -94,21 +94,22 @@ namespace EbpfDaemon {
 			epoll_fd  = ::ring_buffer__epoll_fd(_ring_buf)                                            ;
 		}
 		// services
-		void consume() {                                                                                             // consume available events
+		void consume() {                                                                            // consume available events
 			_msg = {} ;
 			::ring_buffer__consume(_ring_buf) ;
 			if (!_msg.empty()) throw _msg ;
 		}
 		void kill_surviving() {
-			for( auto const& [_,ctx] : _ctxs ) if (ctx.start.pid>1/*defensive*/) ::kill( ctx.start.pid , SIGKILL ) ; // kill surviving processes that did no syscalls for a while
+			for( auto const& [_,ctx] : _ctxs )
+				if (ctx.start.pid>1/*defensive*/) ::kill( ctx.start.pid , SIGKILL ) ;               // kill surviving processes that did no syscalls for a while
 		}
 		void finalize() {
 			using namespace std::string_literals ;
-			consume       () ;                                                                                       // ensure no ring buffer overflow to report ring buffer overflow
-			s_finalize    () ;                                                                                       // report if overflow occured and block activity
+			consume       () ;                                                                      // ensure no ring buffer overflow to report ring buffer overflow
+			s_finalize    () ;                                                                      // report if overflow occured and block activity
 			kill_surviving() ;
-			consume       () ;                                                                                       // flush
-			if (!no_overflow) throw "ebpf missing overflow info"s ;                                                  // ensure overflow was reported
+			consume       () ;                                                                      // flush
+			if (!no_overflow) throw "ebpf missing overflow info"s ;                                 // ensure overflow was reported
 		}
 	private :
 		void _handle_event( void* data , size_t sz ) {
@@ -149,7 +150,8 @@ namespace EbpfDaemon {
 			}
 			if (hdr.flags&EBPF_F_STOP) _to_wake_up.insert(ctx->start.tid) ;
 			if ( !_to_wake_up.empty() && ring__avail_data_size(ring_buffer__ring(_ring_buf,0/*idx*/))<EBPF_RING_BUF_MARGIN ) { // restart stopped processes when queue level is low enough
-				for( pid_t pid : _to_wake_up ) if (pid>1/*defensive*/) ::kill( pid , SIGCONT ) ;
+				for( pid_t pid : _to_wake_up )
+					if (pid>1/*defensive*/) ::kill( pid , SIGCONT ) ;
 				_to_wake_up = {} ;
 			}
 		}

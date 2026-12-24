@@ -58,8 +58,8 @@ typedef unsigned long ulong    ;
 
 #include "ebpf_event.h"
 
-#define N_JOBS 4096
-#define N_ROOTS 256         // number of allowed roots for each job
+#define N_JOBS  4096
+#define N_ROOTS 4096
 typedef EbpfJobId  JobId  ;
 typedef EbpfRootId RootId ;
 
@@ -306,7 +306,7 @@ static __always_inline struct dentry* dentry_from_fd( struct task_struct* t , in
 	return BPF_CORE_READ( f , f_path.dentry ) ;
 }
 
-static __always_inline void _handle_err( EbpfEvent* ev , int rc , bool expect_exist ) {         // expect_exist is valid only if flgs&EBPF_F_DEP_STAT
+static __always_inline void _handle_err( EbpfEvent* ev , int rc , bool expect_exist ) { // expect_exist is valid only if flgs&EBPF_F_DEP_STAT
 	if (_is_ok(rc)) {
 		ev->hdr.flags |= EBPF_F_OK ;
 		if ( (ev->hdr.flags&EBPF_F_DEP_STAT) && ev->hdr.file_kind==EBPF_FILE_UNKNOWN ) {
@@ -315,7 +315,8 @@ static __always_inline void _handle_err( EbpfEvent* ev , int rc , bool expect_ex
 		}
 		return ;
 	}
-	bool update_file = ev->hdr.file_kind==EBPF_FILE_UNKNOWN && ev->hdr.kind<EBPF_2 ;            // if 2-file, dont know to which file error applies
+	bool update_file = ev->hdr.file_kind==EBPF_FILE_UNKNOWN && ev->hdr.kind<EBPF_2 ;    // if 2-file, dont know to which file error applies
+	bool no_file     = ev->hdr.file_kind==EBPF_FILE_NO_FILE && ev->hdr.kind<EBPF_2 ;    // .
 	// some errors tell us info on file
 	switch (rc) {
 		case   -ENOENT       : if (update_file) ev->hdr.file_kind = EBPF_FILE_NO_FILE ; break ;
@@ -326,7 +327,10 @@ static __always_inline void _handle_err( EbpfEvent* ev , int rc , bool expect_ex
 		case   -ENODATA      :
 		case   -ENOEXEC      :
 		case   -EOVERFLOW    :
-		case   -ETXTBSY      : if (update_file) ev->hdr.file_kind = EBPF_FILE_EXIST   ; break ;
+		case   -ETXTBSY      :
+			if      (update_file) ev->hdr.file_kind = EBPF_FILE_EXIST   ;
+			else if (no_file    ) ev->hdr.file_kind = EBPF_FILE_UNKNOWN ;               // file was captured before file system could tell it exists, let userland stat it
+		break ;
 		case   -EBADF        :
 		case   -E2BIG        :
 		case   -EFAULT       :
@@ -337,7 +341,9 @@ static __always_inline void _handle_err( EbpfEvent* ev , int rc , bool expect_ex
 		case   -ENOSPC       :
 		case   -ENFILE       :
 		case   -ENOMEM       :
-		case   -EOPNOTSUPP   :                  ev->hdr.kind      = EBPF_NOP          ; break ; // these imply no file access
+		case   -EOPNOTSUPP   :
+			ev->hdr.kind = EBPF_NOP ;                                                   // these imply no file access
+		break ;
 		default              : ;
 	}
 }
@@ -638,13 +644,15 @@ static __noinline void _do_magic( struct task_struct* t , bool is_32 , struct pt
 		case EBPF_MAGIC_ENABLE  : tv->disabled = false ; break ;
 		case EBPF_MAGIC_JOB     : {                                                                                             // called once at start of tracee
 			if (!tv->is_tracer) return ;                                                                                        // before this call, it used to be tracer
-			EbpfJobId  jid = tv->job_id ;
-			EbpfEvent* ev  = &tv->ev    ;
+			uint32_t     jid = tv->job_id        ; if ( !jid || jid>=N_JOBS ) return ;                                          // XXX/ : clang bug : use 32-bit
+			EbpfJobInfo* ji  = g_job_infos + jid ;
+			EbpfEvent  * ev  = &tv->ev           ;
 			tv->is_tracer      = false               ;
 			ev->hdr.kind       = EBPF_JOB_START      ;
 			ev->hdr.start.pid  = _get_pid( t , jid ) ;
 			ev->hdr.start.tid  = _get_tid( t , jid ) ;
 			_emit_simple( t , tv ) ;
+			if (ji->root_err) { _panic( tv , "cannot register root dirs" ) ; return ; }                                         // a tracer cannot emit, so report as soon as job has started
 		} break ;
 		case EBPF_MAGIC_ROOT : {
 			if (!tv->is_tracer) return ;
@@ -653,29 +661,32 @@ static __noinline void _do_magic( struct task_struct* t , bool is_32 , struct pt
 			void       * root_tab = bpf_map_lookup_elem( &root_tabs , &jid )       ; if ( !root_tab           ) return ;
 			bool         is_plain = req.root.root_info.root_id>=EBPF_ROOT_ID_PLAIN ;
 			//
-			ji->is_overlay |= req.root.root_info.is_overlay ;                                           // maintain max of is_overlay fields to be pessimistic in cases where we dont know where we are
+			ji->is_overlay |= req.root.root_info.is_overlay ; // maintain max of is_overlay fields to be pessimistic in cases where we dont know where we are
 			//
 			{	// register in dentry based map
-				struct dentry* dentry = dentry_from_fd( t , req.root.fd ) ; if (!dentry) break ;
-				RootKey        key    = _mk_key1(dentry)                  ;
-				//
-				bpf_map_update_elem( root_tab , &key , &req.root.root_info , BPF_NOEXIST ) ;
+				struct dentry* dentry = dentry_from_fd( t , req.root.fd )                                          ; if ( !dentry              ) goto RootErr ;
+				RootKey        key    = _mk_key1(dentry)                                                           ;
+				long           rc     = bpf_map_update_elem( root_tab , &key , &req.root.root_info , BPF_NOEXIST ) ; if ( rc!=0 && rc!=-EEXIST ) goto RootErr ; // typically, table is full
 			}
 			{	// register in path based map
 				// XXX/ : bpf_probe_read_user_str returns 0 for an empty input
-				long    n1  = bpf_probe_read_user_str( tv->ev.data , PATH_MAX , name ) ; if (n1<0                )                                           break  ;
-				RootKey key = _root_key( tv->ev.data , jid )                           ; if (!key.val1&&!key.val2) { _panic(tv,"root dir must be canonic") ; return ; }
+				long    n1  = bpf_probe_read_user_str( tv->ev.data , PATH_MAX , name ) ; if (n1<0                ) goto RootErr ;
+				RootKey key = _root_key( tv->ev.data , jid )                           ; if (!key.val1&&!key.val2) goto RootErr ;                               // root dir must be canonic
 				//
-				bpf_map_update_elem( root_tab , &key , &req.root.root_info , is_plain?0:BPF_NOEXIST ) ; // in case of hash clash : better to be pessimistic (spurious deps instead of missing deps)
+				// in case of hash clash, be pessimistic (spurious deps instead of missing deps)
+				long rc = bpf_map_update_elem( root_tab , &key , &req.root.root_info , is_plain?0:BPF_NOEXIST ) ; if ( rc!=0 && rc!=-EEXIST ) goto RootErr ;    // typically, table is full
 			}
+			break ;
+		RootErr :
+			ji->root_err = true ;
 		} break ;
 		case EBPF_MAGIC_FINALIZE : {
 			if (!tv->is_tracer) return ;
-			uint32_t     jid = tv->job_id        ; if ( !jid || jid>=N_JOBS ) return ;                  // XXX/ : clang bug : use 32-bit
+			uint32_t     jid = tv->job_id        ; if ( !jid || jid>=N_JOBS ) return ; // XXX/ : clang bug : use 32-bit
 			EbpfJobInfo* ji  = g_job_infos + jid ;
 			EbpfEvent  * ev  = &tv->ev           ;
-			ji->finalizing   = true          ;                                                          // prevent as much further activity as possible
-			ev->hdr.kind     = EBPF_OVERFLOW ;                                                          // report if ring buf overflowed
+			ji->finalizing   = true          ;                                         // prevent as much further activity as possible
+			ev->hdr.kind     = EBPF_OVERFLOW ;                                         // report if ring buf overflowed
 			ev->hdr.overflow = ji->overflow  ;
 			_emit_simple( t , tv ) ;
 		}
@@ -837,48 +848,48 @@ static __noinline bool/*ok*/ _capture_solved( Task* tv , struct dentry* dentry )
 static __noinline bool/*ok*/ _capture_unsolved( struct task_struct* t , Task* tv , int dfd,const char* path , bool need_extern ) {
 	EbpfEvent* ev      = &tv->ev                                 ;
 	bool       no_lnks = tv->last_lnk_root_id==EBPF_ROOT_ID_NONE ;
-	long       n1      = 0                                       ;                                                             // includes terminating null
+	long       n1      = 0                                       ;                                                                  // includes terminating null
 	uint16_t   ndd     = 0                                       ;
 	//
-	if (ev->hdr.file_kind) {                                                                                                   // file is already known
-		if (ev->hdr.root_id>=EBPF_ROOT_ID_REPORT) return true/*ok*/ ;                                                          // path has been fully built
-		if (!need_extern                        ) return true/*. */ ;                                                          // external paths (not fully built) are not needed
+	if (ev->hdr.file_kind) {                                                                                                        // file is already known
+		if (ev->hdr.root_id>=EBPF_ROOT_ID_REPORT) return true/*ok*/ ;                                                               // path has been fully built
+		if (!need_extern                        ) return true/*. */ ;                                                               // external paths (not fully built) are not needed
 	}
 	//
 	if (path) {
-		if (tv->in_io_uring) n1 = bpf_probe_read_kernel_str( ev->data , PATH_MAX , path ) ;                                    // XXX/ : returns 0 for an empty path
-		else                 n1 = bpf_probe_read_user_str  ( ev->data , PATH_MAX , path ) ;                                    // .
+		if (tv->in_io_uring) n1 = bpf_probe_read_kernel_str( ev->data , PATH_MAX , path ) ;                                         // XXX/ : returns 0 for an empty path
+		else                 n1 = bpf_probe_read_user_str  ( ev->data , PATH_MAX , path ) ;                                         // .
 		if (n1<=0) {
 			if (n1==0) {
-				if (!need_extern) goto NoAccess ;                                                                              // empty path
+				if (!need_extern) goto NoAccess ;                                                                                   // empty path
 			} else {
-				if ( tv->in_io_uring || (ev->hdr.flags&EBPF_F_OK) ) { _panic(tv,"cannot access path") ; return false/*ok*/ ; } // page is not resident any more, cannot do anything but report it
-				goto NoAccess ;                                                                                                // path was never accessible
+				if ( tv->in_io_uring || (ev->hdr.flags&EBPF_F_OK) ) { _panic(tv,"cannot access path") ; return false/*ok*/ ; }      // page is not resident any more, cannot do anything but report it
+				goto NoAccess ;                                                                                                     // path was never accessible
 			}
 		}
 		ndd = _n_dot_dots(ev->data) ;
 	}
-	if (!ev->hdr.file_kind) ev->hdr.file_kind  = EBPF_FILE_UNKNOWN ;                                                           // keep best info
-	/**/                    ev->hdr.flags     &= ~EBPF_F_CANON     ;                                                           // in case file was captured, which may occur with 2-file accesses
+	if (!ev->hdr.file_kind) ev->hdr.file_kind  = EBPF_FILE_UNKNOWN ;                                                                // keep best info
+	/**/                    ev->hdr.flags     &= ~EBPF_F_CANON     ;                                                                // in case file was captured, which may occur with 2-file accesses
 	//
 	if ( !no_lnks                                                                       ) ev->hdr.flags |= EBPF_F_SEEN_LNK ;
 	if ( !need_extern && tv->last_lnk_root_id==EBPF_ROOT_ID_EXTERN && ndd!=(uint16_t)-1 ) goto Extern ;
-	if ( n1>0 && ev->data[0]=='/' ) {                                                                                          // absolute path, no dfd interpretation
+	if ( n1>0 && ev->data[0]=='/' ) {                                                                                               // absolute path, no dfd interpretation
 		EbpfRootId ri = _locate(tv) ;
 		if ( !need_extern && no_lnks && (ri==EBPF_ROOT_ID_EXTERN||ri==EBPF_ROOT_ID_SUPER) ) goto Extern ;
 		ev->hdr.root_id = EBPF_ROOT_ID_ABS ;
-		tv->file_len    = (uint16_t)n1-1   ;                                                                                   // exclude terminating null
+		tv->file_len    = (uint16_t)n1-1   ;                                                                                        // exclude terminating null
 		return true/*ok*/ ;
 	}
 	// relative path, interpret dfd
-	tv->file_len = (uint16_t)n1 ;                                                                                              // prepare walk after relative path
-	struct dentry* dentry       = dentry_from_fd( t , dfd ) ; if (!dentry       ) goto NoAccess      ;                         // if dfd is closed : no access
+	tv->file_len = (uint16_t)n1 ;                                                                                                   // prepare walk after relative path
+	struct dentry* dentry       = dentry_from_fd( t , dfd ) ; if (!dentry       ) goto NoAccess      ;                              // if dfd is closed : no access
 	int16_t        n_components = _walk( tv , dentry )      ; if (n_components<0) return false/*ok*/ ;
 	switch (ev->hdr.root_id) {
-		case EBPF_ROOT_ID_EXTERN : if ( !need_extern && no_lnks && ndd<=(uint16_t)n_components ) goto Extern ; else break ;    // if we did not escape from extern root
-		case EBPF_ROOT_ID_SUPER  : if ( !need_extern && no_lnks && ndd< (uint16_t)n_components ) goto Extern ; else break ;    // if we do not actually reach super-dir
-		default                  : return true/*ok*/ ;                                                                         // we know where we are, path is correct
-	}
+		case EBPF_ROOT_ID_EXTERN : if ( !need_extern && no_lnks && ndd<=(uint16_t)n_components ) goto Extern ; else break ;         // if we did not escape from extern root
+		case EBPF_ROOT_ID_SUPER  : if ( !need_extern && no_lnks && ndd< (uint16_t)n_components ) goto Extern ; else break ;         // if we do not actually reach super-dir
+		default                  : if (                            ndd<=(uint16_t)n_components ) return true ; else break ;         // we know where we are, path is correct unless it escapes ...
+	}                                                                                                                               // ... from root, in which case userland solves it
 	long l1 ; //!                                                                                                   data   data_len
 	if (dfd==AT_FDCWD)                           l1 = bpf_snprintf( ev->data+n1 , NAME_MAX+1 , "/proc/self/cwd"   , 0      ,0     ) ;
 	else               { uint64_t dfd_64 = dfd ; l1 = bpf_snprintf( ev->data+n1 , NAME_MAX+1 , "/proc/self/fd/%d" , &dfd_64,8     ) ; }
@@ -1328,8 +1339,8 @@ _IO_DO1          ( name , typ , file_field , kind_expr , active_flags_expr , ina
 // io_openat calls io_openat2 on recent kernels (>=5.15), but deduplication makes this double call harmless
 #define BCR(base,field)  BPF_CORE_READ(base,field)
 	//         name         typ     file_field  kind_expr    active_flags_expr   inactive_flags_expr dfd_field  no_follow_expr                       active_expr
-	IO_DO_AT1( openat     , open   , filename , 0           , BCR(req,how.flags) , 0                , dfd     , true                               , true                           )
-	IO_DO_AT1( openat2    , open   , filename , 0           , BCR(req,how.flags) , 0                , dfd     , true                               , true                           )
+	IO_DO_AT1( openat     , open   , filename , 0           , BCR(req,how.flags) , 0                , dfd     , false                              , true                           )
+	IO_DO_AT1( openat2    , open   , filename , 0           , BCR(req,how.flags) , 0                , dfd     , false                              , true                           )
 	IO_DO_AT1( mkdirat    , mkdir  , filename , EBPF_READ   , 0                  , 0                , dfd     , true                               , true                           )
 	IO_DO_AT1( statx      , statx  , filename , EBPF_READ   , EBPF_F_DEP_ALL     , EBPF_F_DEP_STAT  , dfd     , BCR(req,flags)&AT_SYMLINK_NOFOLLOW , _statx_is_read (BCR(req,mask)) )
 	IO_DO_AT1( symlinkat  , link   , newpath  , EBPF_WRITE  , EBPF_F_DEP_STAT    , 0                , new_dfd , true                               , true                           )

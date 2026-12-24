@@ -25,7 +25,7 @@ using namespace ::string_literals ;
 namespace EbpfDaemon {
 
 	static void _magic_req( EbpfMagicReq& req , ::string const& name={} ) {
-		req.magic = EBPF_MAGIC_VAL ; // compulsery for req to be recognized
+		req.magic = EBPF_MAGIC_VAL ;                                                                             // compulsery for req to be recognized
 		int rc = ::symlinkat( reinterpret_cast<const char*>(&req) , EBPF_MAGIC_FD , name.c_str() ) ; (void) rc ;
 	}
 
@@ -131,16 +131,15 @@ namespace EbpfDaemon {
 
 	void RingBufBase::add_root( EbpfRootInfo root_info , ::string const& root , bool add_uphill ) {
 		if (!root.empty()) {
-			if (root[0]    !='/') throw "cannot add relative root to ebpf autodep"s ;
+			if (root[0]    !='/') throw "cannot add relative root to ebpf autodep"s+root ;
 			if (root.back()=='/') return add_root( root_info , root.substr(0,root.size()-1) , add_uphill ) ;
 		}
 		EbpfMagicReq req ;
 		req.proc           = EBPF_MAGIC_ROOT ;
 		req.root.root_info = root_info       ;
-		for( ::string d=root ;; d=d.substr(0,d.rfind('/')) ) {         // super-dir of root dirs must be registered as well
-			int fd = ::open( d.empty()?"/":d.c_str() , O_DIRECTORY ) ;
-			if (fd<0) break ;
-			_roots.insert(fd) ;                                        // keep open to maintain its dentry live in kernel
+		for( ::string d=root ;; d=d.substr(0,d.rfind('/')) ) {                                                        // super-dir of root dirs must be registered as well
+			int fd = ::open( d.empty()?"/":d.c_str() , O_DIRECTORY|O_PATH ) ; if (fd<0) throw "cannot open dir "s+d ;
+			_roots.insert(fd) ;                                                                                       // keep open to maintain its dentry live in kernel
 			req.root.fd = fd ;
 			_magic_req( req , d ) ;
 			if (!add_uphill) break ;

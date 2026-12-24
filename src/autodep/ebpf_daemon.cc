@@ -22,6 +22,7 @@
 #include <bpf/libbpf.h>
 #include <bpf/bpf.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <linux/io_uring.h>
 #include <linux/openat2.h>
 #include <sched.h>
@@ -62,6 +63,12 @@
 #include <vector>
 
 #include "src/version.hh"
+#include "sys_config.h"
+
+#if HAS_CLOSE_RANGE                // should be ok as close_range starts at 5.11 and ebpf at 5.13
+	#include <linux/close_range.h>
+#endif
+
 
 #include "syscall_tab.h"
 
@@ -72,9 +79,9 @@
 
 #define EBPF_DBG 0
 
-static constexpr uint64_t LmakeTimeoutMs = 300'000 ; // if auto-launched by open-lmake, exit after timeout idle time
-static constexpr uint32_t RingBufSz      = 4u<<20  ; // comfortable : events are small as paths are relative to roots and uninteresting accesses are filtered out in the kernel ...
-/**/                                                 // ... /!\ this memory is allocated in the kernel for each running job
+static constexpr uint64_t LmakeTimeoutMs = 300'000          ;    // if auto-launched by open-lmake, exit after timeout idle time
+static constexpr uint32_t RingBufSz      = EBPF_RING_BUF_SZ ;
+static_assert( !(RingBufSz&(RingBufSz-1)) && RingBufSz>=4096 ) ; // required by kernel (power of 2 larger than 4096)
 
 using namespace std                  ;
 using namespace std::string_literals ;
@@ -92,7 +99,7 @@ static int          _g_random_fd    = -1      ;
 static uid_t        _g_nobody       = 65534   ; // while /proc/sys/kernel/overflowuid has not been read
 
 //
-// utils
+// basic utils (no logging)
 //
 
 // use constexpr processing rather than                                          #ifdef/#endif so as to discriminate between defined/undefined macros on a single line
@@ -132,30 +139,23 @@ static uint64_t _now_ms() {
 	struct ::timespec now_ts ; ::clock_gettime( CLOCK_MONOTONIC , &now_ts ) ;
 	return now_ts.tv_sec*1'000 + now_ts.tv_nsec/1'000'000 ;
 }
+
 //
 // logging
 //
 
-static int _get_log_fd() {
-	static int s_log_fd = -1 ;
-	if (s_log_fd<0) {
-		if (_g_for_test) {
-			s_log_fd = 2 ;
-		} else {
-			::string log_name = "/var/log/open-lmake-"s +::to_string(Version::Ebpf)+".log" ;
-			s_log_fd = ::open( log_name.c_str() , O_WRONLY|O_APPEND|O_CREAT , 0644/*mode*/ ) ;
-			if (s_log_fd<0) {
-				::fprintf(stderr,"cannot open log file : %s\n",::strerror(errno)) ;
-				::exit(2) ;
-			}
-		}
-	}
-	return s_log_fd ;
+static void _set_log() {
+	::string log_name = "/var/log/open-lmake-"s +::to_string(Version::Ebpf)+".log" ;
+	//
+	/**/         ::rename( log_name.c_str() , (log_name+".1").c_str()                 ) ;
+	int log_fd = ::open  ( log_name.c_str() , O_WRONLY|O_TRUNC|O_CREAT , 0644/*mode*/ ) ; if (log_fd<0) throw "cannot open log file : "s+::strerror(errno) ;
+	/**/         ::dup2  ( log_fd           , 2                                       ) ;                                                                    // stderr is now log file
+	/**/         ::close ( log_fd                                                     ) ;
 }
 
 char        _g_log_buf[1024] = {0}     ;
 const char* _g_last_log_msg  = nullptr ;
-void vlog( bool with_errno , bool with_nl , const char* fmt , va_list ap ) {
+static void _vlog( bool with_errno , bool with_nl , const char* fmt , va_list ap ) {
 	static constexpr size_t N = sizeof(_g_log_buf) ;
 	//
 	int     en        = errno ;
@@ -169,19 +169,51 @@ void vlog( bool with_errno , bool with_nl , const char* fmt , va_list ap ) {
 	/**/              i               += ::vsnprintf( _g_log_buf+i , N-i , fmt         ,ap                             ) ; if (i>=N) return ;
 	if (with_errno) { i               += ::snprintf ( _g_log_buf+i , N-i , " : %s"     ,::strerror(en)                 ) ; if (i>=N) return ; }
 	if (with_nl   ) { i               += ::snprintf ( _g_log_buf+i , N-i , "\n"                                        ) ; if (i>=N) return ; }
-	ssize_t cnt = ::write( _get_log_fd() , _g_log_buf , i ) ; (void)cnt ;
+	::write( 2 , _g_log_buf , i ) ;
 }
 
-void reset_log() {
-		int fd = _get_log_fd() ;
-		if (fd>2) {
-			int rc = ::ftruncate( fd , 0/*length*/ ) ; (void)rc ;
+//                                                                                     with_errno with_nl
+static void _log      ( const char* fmt , ... ) { va_list ap ; va_start(ap,fmt) ; _vlog( false   , true , fmt , ap ) ; va_end(ap) ; }
+static void _log_errno( const char* fmt , ... ) { va_list ap ; va_start(ap,fmt) ; _vlog( true    , true , fmt , ap ) ; va_end(ap) ; }
+
+//
+// utils
+//
+
+// When auto-launched, the daemon is started by the first job that needs it, but it then serves all the jobs of the host, whoever runs them.
+// So it must retain nothing from its launcher (parent, cwd, stdin/stderr, other fds, cgroup) : else it would be killed when its launcher is cleaned up (e.g. slurm or systemd killing
+// all the processes of the cgroup of a job or of a session), the memory of ring buffers would be charged to it and its pipes and dirs would be kept busy.
+// stdout is kept as it is used to report to launcher, it is closed as soon as report is done.
+static void _detach() {
+	pid_t pid = ::fork() ;                                  // launcher may have put us in a new session, forking makes us an orphan that is not a session leader
+	if (pid<0 ) throw "cannot fork : "s+::strerror(errno) ;
+	if (pid!=0) ::_exit(0) ;                                // exit parent as launcher waits for us
+	//
+	int rc      = ::chdir( "/"                    ) ; if (rc!=0    ) throw "cannot chdir to / : "s    +::strerror(errno) ;
+	int null_fd = ::open ( "/dev/null" , O_RDONLY ) ; if (null_fd<0) throw "cannot open /dev/null : "s+::strerror(errno) ;
+	/**/          ::dup2 ( null_fd , 0/*stdin*/   ) ;                                                                                    // keep stdout for synchronization and stderr for reporting
+	/**/          ::close( null_fd                ) ;
+	#if HAS_CLOSE_RANGE
+		rc = ::close_range( 2/*stderr*/+1/*first*/ , ~0u/*last*/ , 0/*flags*/ ) ; if (rc!=0) _log_errno("cannot close inherited fd's") ; // best effort
+	#endif
+	// leave cgroup (best effort)
+	if (::access("/sys/fs/cgroup/cgroup.procs",F_OK)==0) {
+		// cgroup v2
+		int     fd = ::open( "/sys/fs/cgroup/cgroup.procs" , O_WRONLY|O_CLOEXEC ) ; if (fd<0) _log_errno("cannot open cgroup file to leave cgroup"    ) ;                     // best effort
+		ssize_t n  = ::write( fd , "0" , 1 )                                      ; if (n!=1) _log_errno("cannot write to cgroup file to leave cgroup") ;                     // .
+		/**/         ::close( fd           )                                      ;
+	} else {
+		// cgroup v1, XXX> : suppress when cgroup v1 support is no longer required
+		::error_code ec  ;
+		::error_code ec2 ;
+		for( ::filesystem::directory_iterator it{"/sys/fs/cgroup",ec} ; !ec && it!=::filesystem::directory_iterator() ; it.increment(ec) ) {
+			if (!it->is_directory(ec2)) continue ;
+			int     fd = ::open( (it->path().string()+"/cgroup.procs").c_str() , O_WRONLY|O_CLOEXEC ) ; if (fd<0) _log_errno("cannot open cgroup file to leave cgroup"    ) ; // best effort
+			ssize_t n  = ::write( fd , "0" , 1 )                                                      ; if (n!=1) _log_errno("cannot write to cgroup file to leave cgroup") ; // .
+			/**/         ::close( fd           )                                                      ;
 		}
+	}
 }
-
-//                                                                                   with_errno with_nl
-inline void log      ( const char* fmt , ... ) { va_list ap ; va_start(ap,fmt) ; vlog( false   , true , fmt , ap ) ; va_end(ap) ; }
-inline void log_errno( const char* fmt , ... ) { va_list ap ; va_start(ap,fmt) ; vlog( true    , true , fmt , ap ) ; va_end(ap) ; }
 
 // each running job needs a few fds (connection, ring buffer, dirs of interest), so the default limit would be reached with a few hundreds of jobs
 static void _raise_limits() {
@@ -189,24 +221,42 @@ static void _raise_limits() {
 	// open files
 	rlim_t n_open_files = 100+_g_skel->rodata->NJobs*3 ; // 200 : overhead when loading ebpf filter (actually ~140), 3 : ring buf + root_tab + client socket ;
 	if (::getrlimit(RLIMIT_NOFILE,&old_rl)!=0) {
-		log_errno("cannot get max number of open files") ;
+		_log_errno("cannot get max number of open files") ;
 		return ;
 	}
 	if (old_rl.rlim_max<n_open_files) {
-		log("reduced number of allowed open files from %u to %u",n_open_files,old_rl.rlim_max) ;
+		_log("reduced number of allowed open files from %u to %u",n_open_files,old_rl.rlim_max) ;
 		n_open_files = old_rl.rlim_max ;
 	}
 	if (old_rl.rlim_cur<n_open_files) {
 		struct rlimit new_rl = { .rlim_cur=n_open_files , .rlim_max=::max(old_rl.rlim_max,n_open_files) } ;
 		if (::setrlimit(RLIMIT_NOFILE,&new_rl)!=0)
-			log_errno("cannot raise the number of open files from %u to %u",old_rl.rlim_cur,n_open_files) ;
+			_log_errno("cannot raise the number of open files from %u to %u",old_rl.rlim_cur,n_open_files) ;
 	}
 	// memlock
 	{	struct rlimit new_rl = { .rlim_cur=RLIM_INFINITY , .rlim_max=RLIM_INFINITY } ;
 		if (::setrlimit(RLIMIT_MEMLOCK,&new_rl)!=0)
-			log_errno("cannot raise memlock size") ;
+			_log_errno("cannot raise memlock size") ;
 	}
 }
+
+// The daemon is suid root : it may be launched by any user, from which it inherits its real uid, its groups (including egid if it is not sgid) and its umask.
+// None of them must influence the owner and the mode of what it creates (dir, lock, socket, log), nor let its launcher signal it (umask is fixed at the start of main).
+static void _become_root() {
+	if (::setgroups(0/*size*/,nullptr/*list*/    )!=0) throw "cannot drop supplementary groups : "s+::strerror(errno) ;
+	if (::setresgid(0/*ruid*/,0/*euid*/,0/*suid*/)!=0) throw "cannot set group to root : "s        +::strerror(errno) ;
+	if (::setresuid(0/*rgid*/,0/*egid*/,0/*sgid*/)!=0) throw "cannot set user to root : "s         +::strerror(errno) ;
+	::umask(022) ;                                                                                                      // caller must not decide who can write to what we create
+}
+
+static void _secure_sock_dir() {
+	struct stat st ;
+	if ( ::lstat(SockDir,&st)!=0                              ) throw "cannot stat "s+SockDir              ;
+	if ( !S_ISDIR(st.st_mode)                                 ) throw ""s+SockDir+" is not a dir"          ;
+	if ( st.st_uid!=0                                         ) throw ""s+SockDir+" is not owned by root"s ;
+	if ( (st.st_mode&07777)!=0755 && ::chmod(SockDir,0755)!=0 ) throw "cannot chmod "s+SockDir             ; // in case it already existed
+}
+
 //
 // syscalls
 //
@@ -237,7 +287,7 @@ static constexpr bool SyscallsOk = []() {
 static_assert( SyscallsOk ) ;
 
 static constexpr ::array<::array<EbpfScEntry,NSyscalls>,1+HAS_32> Syscalls = []() {
-	::array<::array<EbpfScEntry,NSyscalls>,1+HAS_32> res ;
+	::array<::array<EbpfScEntry,NSyscalls>,1+HAS_32> res = {} ;
 	// tracked syscalls
 	#define X(  name,kind,d1,p1,d2,p2,mod,fl,msk,nf) if ( long nr=MACRO_VAL(SYS_##name  ,-1L) ; nr>=0 ) res[0][nr] = EBPF_SCE(kind,d1,p1,d2,p2,mod,fl,msk,nf) ;
 	#define X32(name,kind,d1,p1,d2,p2,mod,fl,msk,nf) if ( long nr=MACRO_VAL(SYS32_##name,-1L) ; nr>=0 ) res[1][nr] = EBPF_SCE(kind,d1,p1,d2,p2,mod,fl,msk,nf) ;
@@ -359,7 +409,7 @@ struct Job {
 		}
 		if (s_cold_free_ids.empty()) {
 			s_refresh() ;                                                                            // try to free up an entry from hot cache
-			if (s_cold_free_ids.empty()) throw "cannot allocate new idx"s ;                          // still empty after trial
+			if (s_cold_free_ids.empty()) return ;                                                    // report  an empty job if it cannot be created
 		}
 		/**/     job_id    = s_cold_free_ids.extract(s_cold_free_ids.begin()).value() ;
 		/**/     uid       = uid_                                                     ;
@@ -415,6 +465,8 @@ struct Job {
 		uid         = j.uid         ; j.uid         = -1 ;
 		return *this ;
 	}
+	bool operator+() const { return job_id  ; }
+	bool operator!() const { return !+*this ; }
 private :
 	void _empty_root_tab() {
 		size_t   key_sz  = ::bpf_map__key_size(_g_skel->maps.root_tab) ;
@@ -439,7 +491,7 @@ private :
 		}
 	}
 	void _bad(::string const& msg) const {                                                           // /!\ cannot throw in dxtor, so log errors and return
-		log_errno(("job "s+::to_string(job_id)+" : "+msg).c_str()) ;
+		_log_errno(("job "s+::to_string(job_id)+" : "+msg).c_str()) ;
 	}
 	// accesses
 public :
@@ -499,11 +551,11 @@ static int _pr( enum libbpf_print_level lvl , const char* fmt , va_list ap ) {
 	#else
 		if (lvl>LIBBPF_WARN ) return 0/*-errno*/ ;                                                 // .
 	#endif
-	vlog(false/*with_errno*/,false/*with_nl*/,fmt,ap) ;
+	_vlog(false/*with_errno*/,false/*with_nl*/,fmt,ap) ;
 	return 0/*-errno*/ ;
 }
 static void _load_ebpf() {
-	log("loading ebpf filter") ;
+	_log("loading ebpf filter") ;
 	::libbpf_set_print(_pr) ;
 	struct ::bpf_object_open_opts* opts = nullptr ;
 	#if EBPF_DBG
@@ -535,14 +587,14 @@ static void _load_ebpf() {
 		throw "cannot attach autodep ebpf filter : "s+strerror(-rc) ;
 	}
 	//
-	_g_ring_bufs_fd = ::bpf_map__fd     (_g_skel->maps.ring_bufs) ; if (_g_ring_bufs_fd<0) throw "cannot open autodep ebpf filter ring buffer map"s                ;
-	_g_root_tabs_fd = ::bpf_map__fd     (_g_skel->maps.root_tabs) ; if (_g_root_tabs_fd<0) throw "cannot open autodep ebpf filter root table map"s                 ;
+	_g_ring_bufs_fd = ::bpf_map__fd     (_g_skel->maps.ring_bufs) ; if (_g_ring_bufs_fd<0) throw "cannot open autodep ebpf filter ring buffer map"s ;
+	_g_root_tabs_fd = ::bpf_map__fd     (_g_skel->maps.root_tabs) ; if (_g_root_tabs_fd<0) throw "cannot open autodep ebpf filter root table map"s  ;
 	//
 	if (_g_skel->rodata->NJobs  > 1<<(sizeof(EbpfJobId )*8) ) throw "too many job ids"s       ;
 	if (_g_skel->rodata->NRoots > 1<<(sizeof(EbpfRootId)*8) ) throw "too many roots per job"s ;
 	//
 	for( size_t i=1 ; i<_g_skel->rodata->NJobs ; i++ ) Job::s_cold_free_ids.insert(EbpfJobId(i)) ; // do not use 0 as it is reserved as sentinel
-	log("done") ;
+	_log("done") ;
 }
 
 static const char* _g_exe = nullptr ;
@@ -557,7 +609,7 @@ static const char* _g_exe = nullptr ;
 
 void self_test() ;
 
-uid_t _get_nobody() {
+static uid_t _get_nobody() {
 	int     fd      = ::open( "/proc/sys/kernel/overflowuid" , O_RDONLY ) ; if ( fd<0                               ) return 65534 ;
 	char    buf[20] {}                                                    ;
 	ssize_t cnt     = ::read( fd , buf , sizeof(buf) )                    ; if ( cnt<0 || cnt>=ssize_t(sizeof(buf)) ) return 65534 ;
@@ -566,7 +618,6 @@ uid_t _get_nobody() {
 }
 
 int main( int argc , char* argv[] ) {
-	::umask(022) ;                    // we are suid root and callable by anybody, caller must not decide who can write to what we create
 	_g_exe = argv[0] ;
 	try {
 		if      (                        argc> 2       ) _usage() ;
@@ -575,26 +626,22 @@ int main( int argc , char* argv[] ) {
 		else if (                        arg =="test"  ) _g_for_test  = true ;
 		else                                             _usage() ;
 		//
+		/**/               _become_root() ;
+		if (!_g_for_test ) _set_log    () ;
+		if ( _g_for_lmake) _detach     () ;
+		//
 		_g_random_fd = ::open( "/dev/urandom" , O_RDONLY ) ; if (_g_random_fd<0) throw "cannot open /dev/urandom"s ;
 		_g_nobody    = _get_nobody()                       ;
 		//
 		::filesystem::create_directories(SockDir) ;
-		struct stat st ;
-		if ( ::lstat(SockDir,&st)!=0                              ) throw "cannot stat "s+SockDir              ;
-		if ( !S_ISDIR(st.st_mode)                                 ) throw ""s+SockDir+" is not a dir"          ;
-		if ( st.st_uid!=0                                         ) throw ""s+SockDir+" is not owned by root"s ;
-		if ( (st.st_mode&07777)!=0755 && ::chmod(SockDir,0755)!=0 ) throw "cannot chmod "s+SockDir             ;                             // in case it already existed
+		_secure_sock_dir() ;
+		//
 		Start start ;
 		if (start.already_running) {
-			log("daemon already running") ;
-			if (_g_for_lmake) {
-				::write(1/*fd*/,"0",1/*count*/) ;                                                                                            // report another daemon is up and running
-				::fclose(stdout) ;                                                                                                           // .
-			}
+			_log("daemon already running") ;
+			::fclose(stdout) ;                                                                                                                // close stdout when ready to accept connections
 			return 0 ;
 		}
-		reset_log() ;
-		//
 		_load_ebpf() ;
 		//
 		self_test() ;
@@ -604,18 +651,15 @@ int main( int argc , char* argv[] ) {
 		const char*        master_sock_c = master_sock.c_str() ;
 		struct sockaddr_un addr          = {}                  ; addr.sun_family = AF_UNIX ; ::strncpy( addr.sun_path , master_sock_c , sizeof(addr.sun_path)-1 ) ;
 		//
-		int master_fd = ::socket( AF_UNIX , SOCK_STREAM|SOCK_CLOEXEC , 0/*protocol*/ ) ; if (master_fd<0) { log_errno("cannot create socket") ; goto Err ; }
+		int master_fd = ::socket( AF_UNIX , SOCK_STREAM|SOCK_CLOEXEC , 0/*protocol*/ ) ; if (master_fd<0) { _log_errno("cannot create socket") ; goto Err ; }
 		//
-		/**/::unlink( master_sock_c                                    )     ;                                                               // best effort
-		if (::bind  ( master_fd , (struct sockaddr*)&addr,sizeof(addr) )!=0) { log_errno("cannot bind %s"     ,master_sock_c) ; goto Err ; }
-		/**/::chmod ( master_sock_c , 0666                             )     ;                                                               // best effort, allow unprivileged jobs
-		if (::listen( master_fd , 64                                   )!=0) { log_errno("cannot listen on %s",master_sock_c) ; goto Err ; }
-		log("listening on %s",master_sock_c) ;
+		/**/::unlink( master_sock_c                                    )     ;                                                                // best effort
+		if (::bind  ( master_fd , (struct sockaddr*)&addr,sizeof(addr) )!=0) { _log_errno("cannot bind %s"     ,master_sock_c) ; goto Err ; }
+		/**/::chmod ( master_sock_c , 0666                             )     ;                                                                // best effort, allow unprivileged jobs
+		if (::listen( master_fd , 64                                   )!=0) { _log_errno("cannot listen on %s",master_sock_c) ; goto Err ; }
+		_log("listening on %s",master_sock_c) ;
 		start.started() ;
-		if (_g_for_lmake) {
-			::write(1/*fd*/,"1",1/*count*/) ;                        // report we are up and running
-			::fclose(stdout) ;                                       // .
-		}
+		::fclose(stdout) ;                                           // close stdout when ready to accept connections
 		//
 		int                      ep_fd            = ::epoll_create1(EPOLL_CLOEXEC) ; if (ep_fd<0) throw "cannot create epoll fd"s ;
 		uint64_t                 live_ms          = 0                              ;
@@ -642,17 +686,24 @@ int main( int argc , char* argv[] ) {
 			for( int i=0 ; i<n_events ; i++ ) {
 				::epoll_event const& event = events[i] ;
 				if (event.data.fd==master_fd) {
-					int           job_fd      = ::accept4( master_fd , nullptr/*addr*/ , nullptr/*addrlen*/ , SOCK_CLOEXEC ) ;
-					::pair        it_inserted = jobs.try_emplace( job_fd , _get_uid(job_fd) )                                ; if (!it_inserted.second) throw "cannot insert job in book-keeping"s ;
-					Job&          job         = it_inserted.first->second                                                    ;
-					::epoll_event e           { .events=EPOLLIN , .data{.fd=job_fd} }                                        ;
+					int    job_fd      = ::accept4( master_fd , nullptr/*addr*/,nullptr/*addrlen*/ , SOCK_CLOEXEC ) ; if (job_fd<0           ) { _log_errno("cannot connect client") ; continue ; }
+					::pair it_inserted = jobs.try_emplace( job_fd , _get_uid(job_fd) )                              ; if (!it_inserted.second)   throw "cannot insert job in book-keeping"s ;
+					Job&   job         = it_inserted.first->second                                                  ;
+					if (!job) {
+						_log_errno("no more job id") ;
+						jobs.erase(job_fd) ;                         // undo what is already done
+						::close   (job_fd) ;                         // .
+						continue ;
+					}
+					//
+					::epoll_event e { .events=EPOLLIN , .data{.fd=job_fd} } ;
 					if (::epoll_ctl( ep_fd , EPOLL_CTL_ADD , job_fd , &e )!=0) throw "cannot add new job to epoll"s ;
 					job.send_reply(job_fd) ;
 					events_sz++ ;
 					wait_first_event = false ;
 				} else {
-					auto it = jobs.find(event.data.fd) ; if (it==jobs.end()) throw "cannot retreive job in book-keeping"s ;
-					if (::epoll_ctl( ep_fd , EPOLL_CTL_DEL , event.data.fd , nullptr )!=0) throw "cannot remove done job from epoll"s ;
+					auto it = jobs.find(event.data.fd)                                       ; if (it==jobs.end()) throw "cannot retreive job in book-keeping"s ;
+					int  rc = ::epoll_ctl( ep_fd , EPOLL_CTL_DEL , event.data.fd , nullptr ) ; if (rc!=0         ) throw "cannot remove done job from epoll"s   ;
 					::close(event.data.fd) ;
 					events_sz-- ;
 					jobs.erase(it) ;
@@ -661,12 +712,12 @@ int main( int argc , char* argv[] ) {
 			events.resize(events_sz) ;
 		}
 	}
-	catch (::string    const& e) { log("daemon error : %s",e.c_str()) ; goto Err ; }
-	catch (::exception const& e) { log("daemon error : %s",e.what() ) ; goto Err ; }
-	log("done") ;
+	catch (::string    const& e) { _log("daemon error : %s",e.c_str()) ; goto Err ; }
+	catch (::exception const& e) { _log("daemon error : %s",e.what() ) ; goto Err ; }
+	_log("done") ;
 	return 0 ;
 Err :
-	if (_g_for_lmake) ::write( 1/*fd*/ , _g_last_log_msg , strlen(_g_last_log_msg) ) ;
+	if (_g_for_lmake) ::write( 1/*fd*/ , _g_last_log_msg , strlen(_g_last_log_msg) ) ; // in case we are not detached yet
 	return 1 ;
 }
 
@@ -876,15 +927,15 @@ Consumer tracee(::string dir_name={}) {
 		if (work) uring.flush() ;
 		if (work) ::syscall( SYS_newfstatat , dfd,"io_uring_done" , &st , 0 ) ; else res.n_solved += 1 ;
 		if (work) io_uring_done = true ;
-	} catch (::string const&) {}                                                        // if io_uring is not supported, ignore
-	if ( work && io_uring_done && !S_ISREG(st.st_mode) ) throw "io_uring not flushed" ;
+	} catch (::string const&) {}                                                         // if io_uring is not supported, ignore
+	if ( work && io_uring_done && !S_ISREG(st.st_mode) ) throw "io_uring not flushed"s ;
 	//
 	return res ;
 }
 
 void self_test() {
 	::string msg ;
-	log("running self-test") ;
+	_log("running self-test") ;
 	try {
 		::string dir_name    = get_file_name("test_dir") ;
 		Job      job         { _g_nobody }               ;
@@ -896,15 +947,15 @@ void self_test() {
 			,	_g_skel->bss->g_job_infos[job.job_id].cookie[1]
 			}
 		} ;
-		RingBuf<Consumer> ring_buf { reply , ring_buf_fd , EBPF_MAGIC_F_FORBIDDEN_OK } ;
+		RingBuf<Consumer> ring_buf { reply , ring_buf_fd , EBPF_MAGIC_F_FORBIDDEN_OK } ;   // ensure nor signal sent as we are root and this is dangerous
 		//
 		::filesystem::remove_all(dir_name) ;
 		if (::mkdir( dir_name.c_str() , 0755 )!=0) throw "cannot make dir "s+dir_name ;
 		ring_buf.add_root( {.root_id=EBPF_ROOT_ID_REPO,.is_overlay=false,.has_sub=false} , dir_name , true/*add_uphill*/ ) ;
 		//
 		if ( pid_t child=::fork() ; !child ) {                                             // in child
-			try                       { tracee(dir_name) ;                            }
-			catch (::string const& e) { log("from tracee : %s",e.c_str()) ; exit(1) ; }
+			try                       { tracee(dir_name) ;                             }
+			catch (::string const& e) { _log("from tracee : %s",e.c_str()) ; exit(1) ; }
 			::exit(0) ;
 		} else {                                                                           // in parent
 			if (child<0) throw "cannot spawn tracee"s ;
@@ -932,8 +983,8 @@ void self_test() {
 	catch (::string    const& e) { msg = e        ; }
 	catch (::exception const& e) { msg = e.what() ; }
 	if (!msg.empty()) {
-		log( "self-test broken : %s" , msg.c_str() ) ;
+		_log( "self-test broken : %s" , msg.c_str() ) ;
 		::_exit(2) ;
 	}
-	log("done") ;
+	_log("done") ;
 }

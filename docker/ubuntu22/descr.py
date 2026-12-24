@@ -46,6 +46,7 @@ cmds = (
 	'''
 ,	f"apt-get install -y {' '.join(compulsory)}"
 ,	f"apt-get install -y {' '.join(optional  )}"
+,	f"apt-get install -y {' '.join(debian    )}"
 ,	f"apt-get install -y {' '.join(ancillary )}"
 ,	'apt-get clean'
 )

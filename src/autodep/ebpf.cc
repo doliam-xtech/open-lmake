@@ -79,7 +79,7 @@ void AutodepEbpf::Consumer::init(Gather& g) {
 
 struct FileDigest {
 	// cxtors & co
-	FileDigest( AutodepEbpf::Consumer& consumer , EbpfEventHdr const& hdr , ::string const& path , bool is_dst ) :
+	FileDigest( AutodepEbpf::Consumer& consumer , EbpfEventHdr const& hdr , ::string const& path , bool is_dst , bool kernel ) :
 		pd      { _now(hdr)                                                }
 	,	loc     { consumer.locs[hdr.root_id]                               }
 	,	created { bool(hdr.flags&EBPF_F_CREAT)                             }
@@ -87,7 +87,7 @@ struct FileDigest {
 	{
 		/**/           _set_accesses (            hdr , is_dst  ) ;
 		bool escaped = _set_file     ( consumer , hdr , path    ) ;
-		/**/           _set_file_info(            hdr           ) ;
+		/**/           _set_file_info(            hdr , kernel  ) ;
 		/**/           _set_view_idx (            hdr , escaped ) ;
 	}
 private :
@@ -145,10 +145,14 @@ private :
 		}
 		return escaped ;
 	}
-	void _set_file_info(EbpfEventHdr const& hdr) {
+	void _set_file_info( EbpfEventHdr const& hdr , bool kernel ) {
 		FileTag  tag ;
 		switch (hdr.file_kind) {
-			case EBPF_FILE_UNKNOWN : SWEAR( hdr.flags&EBPF_F_STOP , hdr.syscall,hdr.flags,real ) ; fi = {real} ; return ; // job must be stopped or file could change after access
+			case EBPF_FILE_UNKNOWN :
+				if (!kernel)                                                                                              // best effort for kernel threads that cannot be stopped
+					SWEAR( hdr.flags&EBPF_F_STOP , hdr.syscall,hdr.flags,real ) ;                                         // job must be stopped or file could change after access
+				fi = {real} ;
+				return ;
 			case EBPF_FILE_EXIST   : tag = FileTag::Reg                                    ;                     break  ; // XXX : find a better way to represent existing files
 			case EBPF_FILE_NO_FILE : tag = FileTag::None                                   ;                     break  ;
 			case EBPF_FILE_DIR     : tag = FileTag::Dir                                    ;                     break  ;
@@ -190,19 +194,21 @@ public :
 			::string_view     sfx    ;                                if (real.size()>=view_s.size()) sfx = substr_view(real,view_s.size()) ;
 			for( size_t j : iota(n) ) {
 				FileDigest fd = self ;
-				/**/                        fd.loc         = consumer.phys_locs[view_idx][j] ;
-				/**/                        fd.pd          = Pdate( New , pd.val()+j )       ;
-				if      ( +sfx            ) fd.real        = phys_s[j] + sfx                 ;
-				else                        fd.real        = no_slash(phys_s[j])             ;
-				if      ( j!=0            ) fd.ad.write    = No                              ;                            // we only write to upper
-				if      ( j!=n-1          ) fd.ad.accesses = Access::Stat                    ;                            // we only read first existing file
-				if      ( j==0 && created ) fd.fi          = {}                              ;                            // if created, file did not exist in upper
-				else if ( j!=n-1          ) fd.fi          = {fd.real}                       ;                            // in last lower, offical fi is reliable
-				bool done = +fd.fi ;
-				::move(fd).new_access(consumer) ;
-				if (done) return j+1 ;                                                                                    // found file, stop lower processing
+				/**/                        fd.loc      = consumer.phys_locs[view_idx][j] ;
+				/**/                        fd.pd       = Pdate( New , pd.val()+j )       ;
+				if      ( +sfx            ) fd.real     = phys_s[j] + sfx                 ;
+				else                        fd.real     = no_slash(phys_s[j])             ;
+				if      ( j!=0            ) fd.ad.write = No                              ;                               // we only write to upper
+				if      ( !fd.ad.accesses ) fd.fi       = {}                              ;                               // no need for info if file was not accessed as a dep
+				else if ( j==0 && created ) fd.fi       = {}                              ;                               // if created, file did not exist in upper
+				else if ( j!=n-1          ) fd.fi       = {fd.real}                       ;                               // in last lower, offical fi is reliable
+				//
+				bool done = +fd.fi || j==n-1 ;                                                                            // in all case, last one is the one
+				if ( !done && +fd.ad.accesses ) fd.ad.accesses = Access::Stat ;                                           // we only read first existing file (or last one)
+				/**/                            ::move(fd).new_access(consumer) ;
+				if ( done                     ) return j+1 ;                                                              // found file, stop lower processing
 			}
-			return n ;
+			FAIL() ;
 		}
 	}
 	// data
@@ -221,9 +227,9 @@ void AutodepEbpf::Consumer::handle_event( ThreadCtx const& ctx , EbpfEventHdr co
 	SWEAR( hdr.kind>=EBPF_HAS_DATA , hdr.kind ) ;
 	SWEAR( hdr.kind!=EBPF_PANIC               ) ;
 	rp.tid = ctx.start.tid ;
-	if (hdr.kind>=EBPF_2) {
-		FileDigest fd_src { self , hdr         , path         , false/*is_dst*/ } ;
-		FileDigest fd_dst { self , ctx.dst_hdr , ctx.dst_path , true /*is_dst*/ } ;
+	if (hdr.kind>=EBPF_2) { //!                                is_dst
+		FileDigest fd_src { self , hdr         , path         , false , ctx.start.kernel } ;
+		FileDigest fd_dst { self , ctx.dst_hdr , ctx.dst_path , true  , ctx.start.kernel } ;
 		auto do1 = [&]( FileDigest&& fd_src , FileDigest&& fd_dst ) {
 			if (hdr.kind==EBPF_EXCHANGE) {
 				fd_src.ad.accesses = ~Accesses() ;                                                                     // process one-way rename
@@ -252,9 +258,9 @@ void AutodepEbpf::Consumer::handle_event( ThreadCtx const& ctx , EbpfEventHdr co
 		/**/                         do1( ::move(fd_src) , ::move(fd_dst) ) ;
 	} else if ( hdr.kind==EBPF_EXEC && !(hdr.flags&EBPF_F_OK) ) {
 		SWEAR( hdr.flags&EBPF_F_STOP , hdr.flags,path ) ;
-		FileDigest          fd    { self , hdr , path , false/*is_dst*/ } ;
-		Record::SolveReport sr    ;                                         sr.real = fd.real ; sr.file_loc = fd.loc ; // links are already reported
-		vmap_s<Accesses>    files = rp.exec(::move(sr))                   ;
+		FileDigest          fd    { self , hdr , path , false/*is_dst*/ , ctx.start.kernel } ;
+		Record::SolveReport sr    ;                                                            sr.real = fd.real ; sr.file_loc = fd.loc ; // links are already reported
+		vmap_s<Accesses>    files = rp.exec(::move(sr))                                      ;
 		for( auto const& [f,as] : files ) {
 			EbpfEventHdr hdr2 = hdr ;
 			/**/                           hdr2.root_id    = EBPF_ROOT_ID_ABS           ;
@@ -264,10 +270,10 @@ void AutodepEbpf::Consumer::handle_event( ThreadCtx const& ctx , EbpfEventHdr co
 			if (as==Accesses(Access::Lnk)) hdr2.kind       = EBPF_PATH_RES              ;
 			else                           hdr2.kind       = EBPF_READ                  ;
 			/**/                           hdr2.file_kind  = EBPF_FILE_UNKNOWN          ;
-			FileDigest( self , hdr2 , f , false/*is_dst*/ ).report(self) ;
+			FileDigest( self , hdr2 , f , false/*is_dst*/ , ctx.start.kernel ).report(self) ;
 		}
 	} else {
-		FileDigest( self , hdr , path , false/*is_dst*/ ).report(self) ;
+		FileDigest( self , hdr , path , false/*is_dst*/ , ctx.start.kernel ).report(self) ;
 	}
 }
 
@@ -287,14 +293,9 @@ void AutodepEbpf::connect() {
 		,	.stdout     = Child::PipeFd
 		} ;
 		ebpfd.spawn() ;
-		::string reply = ebpfd.stdout.read() ;
-		if (!reply         ) throw cat("no ebpf daemon reply"      ) ;
-		if (reply.size()!=1) throw cat("ebpf daemon error : ",reply) ;
-		switch (reply[0]) {
-			case '0' : ebpfd.wait     () ; break                                             ; // daemon is already running, wait for this new one that will terminate shortly
-			case '1' : ebpfd.mk_daemon() ; break                                             ; // daemon has started       , let it live its daemon life
-			default  : ebpfd.wait     () ; throw cat("malformed ebpf daemon reply : ",reply) ;
-		}
+		::string reply = ebpfd.stdout.read() ;                // if spanwed, daemon will be ready when stdout is closed
+		ebpfd.wait() ;                                        // daemon may be already running, but in all cases, child exists and a grand-child is spawned if necessary
+		if (+reply) throw cat("ebpf daemon error : ",reply) ;
 	}
 	throw "cannot connect to nor launch ebpf daemon"s ;
 }

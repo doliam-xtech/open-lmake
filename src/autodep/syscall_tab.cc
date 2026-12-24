@@ -418,16 +418,16 @@ template<bool At,int FlagArg> [[maybe_unused]] static ::pair<void* /*ctx*/,bool/
 	#if defined(STATX_TYPE) && defined(STATX_SIZE) && defined(STATX_BLOCKS) && defined(STATX_MODE)
 		uint     msk = args[3] ;
 		Accesses a   ;
-		if      (msk&(STATX_TYPE|STATX_SIZE|STATX_BLOCKS)) a = FullAccesses ;                            // user can distinguish all content
-		else if (msk& STATX_MODE                         ) a = Access::Reg  ;                            // user can distinguish executable files, which is part of crc for regular files
+		if      (msk&(STATX_TYPE|STATX_SIZE|STATX_BLOCKS)) a = FullAccesses ; // user can distinguish all content
+		else if (msk& STATX_MODE                         ) a = Access::Reg  ; // user can distinguish executable files, which is part of crc for regular files
 	#else
-		Accesses a = FullAccesses ;                                                                      // if access macros are not defined, be pessimistic
+		Accesses a = FullAccesses ;                                           // if access macros are not defined, be pessimistic
 	#endif
 	return _do_stat<true,2>(r,proc_mem,args,a,c) ;
 }
 template<bool At,int FlagArg> [[maybe_unused]] static ::pair<void* /*ctx*/,bool/*refresh*/> _entry_access( Record& r , Fd proc_mem , uint64_t args[6] , bool /*emulate*/ , Comment c ) {
-	if (args[At+1]&X_OK) return _do_stat    <At,FlagArg>( r , proc_mem , args , Access::Reg      , c ) ; // exe bit is part of file crc
-	else                 return _entry_solve<At,FlagArg>( r , proc_mem , args , false/*emulate*/ , c ) ; // emulate is unused
+	Access a = args[At+1]&X_OK ? Access::Reg : Access::Stat ;                 // only exe bit is part of file crc but we are always senstive to file existence
+	return _do_stat<At,FlagArg>( r , proc_mem , args , a , c ) ;
 }
 
 template<bool Is32=false> static constexpr SyscallDescr::Tab _mk_syscall_descr_tab() {
@@ -496,7 +496,6 @@ template<bool Is32=false> static constexpr SyscallDescr::Tab _mk_syscall_descr_t
 	FILL_ENTRY( fstatat64         , { _entry_stat      <true ,3         > , nullptr        ,  1 , SyscallConvention::Plain , Comment::fstatat64         } ) ;
 	FILL_ENTRY( lstat             , { _entry_stat      <false,FlagAlways> , nullptr        ,  0 , SyscallConvention::Plain , Comment::lstat             } ) ;
 	FILL_ENTRY( lstat64           , { _entry_stat      <false,FlagAlways> , nullptr        ,  0 , SyscallConvention::Plain , Comment::lstat64           } ) ;
-	FILL_ENTRY( rmdir             , { _entry_solve     <false,FlagAlways> , nullptr        ,  0 , SyscallConvention::Plain , Comment::rmdir             } ) ;
 	FILL_ENTRY( statx             , { _entry_statx                        , nullptr        ,  1 , SyscallConvention::Plain , Comment::statx             } ) ;
 	FILL_ENTRY( newfstatat        , { _entry_stat      <true ,3         > , nullptr        ,  1 , SyscallConvention::Plain , Comment::newfstatat        } ) ;
 	FILL_ENTRY( oldstat           , { _entry_stat      <false,FlagNever > , nullptr        ,  0 , SyscallConvention::Plain , Comment::oldstat           } ) ;

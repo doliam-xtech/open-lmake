@@ -134,7 +134,7 @@ public :
 	// cxtors & co
 	void operator>>(::string&) const ;
 	// accesses
-	bool started() const { return _wait[Kind::ChildStart] ; }
+	bool started() const { return !_wait[Kind::ChildStart] ; }
 	// services
 private :
 	void _send_to_server( JobMngtRpcReq const&                  ) ;

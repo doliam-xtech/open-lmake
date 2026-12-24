@@ -132,7 +132,7 @@ The ebpf daemon starts and ends automatically on demand.
 Because the start-up time is about a few seconds, it is only stoopped after a few minutes of inactivity.
 The purpose is to ensure that there is no performance alteration at all when the host is busy at tasks totally unrelated to open-lmake.
 
-Alternatively, it is possible to start the daemon from systemctl. It must then be executed as `lmake_ebpfd daemon`.
+Alternatively, it is possible to start the daemon from systemctl. It must then be executed as `lmake_ebpfd`, without argument, so that it never stops.
 
 # AppArmor
 
@@ -144,12 +144,12 @@ What follows is necessary when running open-lmake from the build dir or from an 
 ## Namespaces
 
 In order to implement namespace related features (the `lmake_view`, `repo_view`, `tmp_view`, `views` and `chroot` rule attributes), and if your system is configured with AppArmor,
-+sufficient permissions must be granted (the Debian package installs and activates such a profile).
+sufficient permissions must be granted (the Debian package installs and activates such a profile).
 
 In that case, do the following :
 - create a file `/etc/apparmor.d/open-lmake` with the following content :
 	```
-		abi <abi/4.0>
+		abi <abi/4.0>,
 		include <tunables/global>
 		profile open-lmake /**/{_bin/job_exec,bin/lautodep} flags=(unconfined) {
 			userns,

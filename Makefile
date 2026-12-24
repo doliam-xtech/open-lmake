@@ -13,7 +13,7 @@ ifneq ($(shell uname),Linux)
     $(error can only compile under Linux)
 endif
 
-ifneq ($(wildcard /usr/bin/ssh-askpass),)
+ifneq ($(and $(wildcard /usr/bin/ssh-askpass),$(or $(DISPLAY),$(WAYLAND_DISPLAY))),) # sudo -A never reads the password from the terminal, so askpass is only usable with a display
     SUDO := SUDO_ASKPASS=/usr/bin/ssh-askpass sudo -A
 else
     SUDO := sudo
@@ -105,11 +105,12 @@ Manifest : $(IDX_DIR)/index
 	else                        mv $@.new $@ ; echo new    Manifest ; \
 	fi
 endif
-include Manifest.inc_stamp                                 # Manifest is used in this makefile
+include Manifest.inc_stamp                                                                                                # Manifest is used in this makefile
 endif
 EXCLUDES := $(if $(HAS_LD_AUDIT),,src/autodep/ld_audit.cc)
 SRCS     := $(filter-out $(EXCLUDES),$(shell cat Manifest 2>/dev/null))
 CC_SRCS  := $(filter-out %.x.cc,$(filter src/%.cc,$(SRCS)))
+CC_SRCS  := $(filter-out $(if $(HAS_EBPF),,src/autodep/ebpf%.cc) $(if $(HAS_SECCOMP),,src/autodep/seccomp.cc),$(CC_SRCS)) # sources of unavailable autodep methods cannot be compiled, hence nor linted
 
 # this is the recommanded way to insert a , when calling functions
 # /!\ cannot put a comment on the following line or a lot of spaces will be inserted in the variable definition
@@ -530,13 +531,20 @@ src/autodep/ebpf.skel.h : src/autodep/ebpf.bpf.o
 	@$(BPFTOOL) gen skeleton $< name ebpf >$@
 #
 LMAKE_DBG_FILES += _bin/lmake_ebpfd
+# lmake_ebpfd is suid root and ld.so honors rpath for such exe's, so it must have none and must only depend on libs found in system dirs
+_bin/lmake_ebpfd : LINK_FLAGS := $(LIB_STDCPP) $(if $(LIB_STDCPP),-static-libgcc)
 _bin/lmake_ebpfd : src/version.o src/autodep/ebpf_client.o src/autodep/ebpf_daemon.o
 	@mkdir -p $(@D)
 	@echo link to $@
-	@$(LINK) -o $@ $^ $(EBPF_LIB)
+	@unset LD_RUN_PATH ; $(LINK) -o $@ $^ $(EBPF_LIB)
+	@! readelf -d $@ | grep -q '(\(RPATH\|RUNPATH\))' || { \
+		echo 'cannot ensure $@ has no rpath, which is required to make it suid root' >&2 ; \
+		rm -f $@                                                                         ; \
+		exit 1                                                                           ; \
+	}
 	@$(SPLIT_DBG_CMD)
-	@$(SUDO) -p 'make $@ suid root' chown root:root $@
-	@$(SUDO) -p 'make $@ suid root' chmod ug+s      $@
+	@$(SUDO) -p 'make $@ suid root' chown root:root $@ || { rm -f $@ ; exit 1 ; } # dont leave a non suid root exe that make would deem up to date
+	@$(SUDO) -p 'make $@ suid root' chmod ug+s      $@ || { rm -f $@ ; exit 1 ; } # .
 endif
 
 %.d : %.cc
@@ -1117,7 +1125,7 @@ $(DEBIAN_TAG).orig.tar.gz : $(DEBIAN_SRCS)
 	@echo generate debian dir $(DEBIAN_DIR)
 	@rm -rf $(DEBIAN_DIR) ; mkdir -p $(DEBIAN_DIR)
 	@tar -c $(DEBIAN_SRCS) Manifest | tar -x -C$(DEBIAN_DIR)
-	@echo LMAKE_FLAGS=gl > $(DEBIAN_DIR)/sys_config.env
+	@echo export LMAKE_FLAGS=gl > $(DEBIAN_DIR)/sys_config.env
 	@tar -cz -C$(DEBIAN_DIR) -f $@ .
 	@tar -c $(DEBIAN_COPY) | tar -x -C$(DEBIAN_DIR)
 	@{ for f in                   $(LMAKE_BIN_FILES)  ; do echo /usr/lib/open-lmake/$$f       /usr/$$f                   ; done ; } > $(DEBIAN_DIR)/debian/open-lmake.links

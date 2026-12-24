@@ -223,6 +223,7 @@ int main( int argc , char* argv[] ) {
 		}
 		jsrr.interpreter = ::move(cmd_line.args) ;
 		//
+		gather.method = jsrr.method ;                                        // must precede gather.pre_enter()
 		gather.pre_enter() ;
 		jsrr.enter(
 			/*out  */::ref(::vector_s()              )/*enter_accesses*/

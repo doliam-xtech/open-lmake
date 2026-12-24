@@ -385,13 +385,13 @@ gather_ebpf_info() {
 	if [ "$EBPF_CLANG" ] ; then
 		case $EBPF_CLANG in
 			*/clang*) ;;
-			*/*     ) echo "\$EBPF_CLANG=$EBPF_CLANG cannot be recognized as a clang c compiler" >>$ERR_FILE ; exit 1 ;;
+			*/*     ) echo "\$EBPF_CLANG=$EBPF_CLANG cannot be recognized as a clang c compiler" >>$ERR_FILE ; return 1 ;;
 			clang*)
 				ebpf_clang=$(type -p $EBPF_CLANG)
-				[ "$ebpf_clang" ] || { echo $EBPF_CLANG not found >>$ERR_FILE ; return 1 ; }
+				[ "$ebpf_clang" ] || { echo \$EBPF_CLANG=$EBPF_CLANG not found >>$ERR_FILE ; return 1 ; }
 				EBPF_CLANG=$ebpf_clang
 			;;
-			*) echo "\$EBPF_CLANG=$EBPF_CLANG cannot be recognized as a clang c compiler" >>$ERR_FILE ; exit 1 ;;
+			*) echo "\$EBPF_CLANG=$EBPF_CLANG cannot be recognized as a clang c compiler" >>$ERR_FILE ; return 1 ;;
 		esac
 	else
 		EBPF_CLANG=$(find $(echo $PATH|sed 's/:/ /g') -maxdepth 1 -regex '.*/clang\(-[0-9]+\)?' | sort -V | tail -n 1) # find best clang c compiler

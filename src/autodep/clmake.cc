@@ -21,7 +21,6 @@ using namespace Time ;
 
 using Proc = JobExecProc ;
 
-static Record*    _g_record      = nullptr ;
 static AutodepEnv _g_autodep_env ;
 
 template<class T,Ptr<T>(*Func)( Tuple const& args , Dict const& kwds )>
@@ -571,7 +570,7 @@ PyMODINIT_FUNC
 	} ;
 	#undef F
 	try {
-		_g_record = new Record {New} ;
+		_g_autodep_env = New ;
 	} catch (::string const& e) {
 		#if PY_MAJOR_VERSION>=3
 			return py_err_set( PyException::FileNotFoundErr , e ) ;
@@ -581,7 +580,6 @@ PyMODINIT_FUNC
 		#endif
 	}
 	//
-	_g_autodep_env = New ;
 	Gil::s_swear_locked() ;
 	//
 	#if PY_MAJOR_VERSION>=3

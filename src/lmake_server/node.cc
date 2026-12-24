@@ -449,6 +449,10 @@ namespace Engine {
 			if (+actual_job) { unlnk     (n,{.dir_ok=true}) ; _unlnk_dir_hier(n) ; ri.req->audit_node      ( Color::Warning , "unlinked"    , idx() ) ;                  }
 			else             { quarantine(n               ) ; _unlnk_dir_hier(n) ; ri.req->audit_node      ( Color::Warning , "quarantined" , idx() ) ;                  }
 		}
+		if (ri.req->options.flags[ReqFlag::DryRun]) {                   // file is not actually washed, record nothing and let caller deem it modified
+			trace("dry_run","manual") ;
+			return true/*unlnked*/ ;
+		}
 		set_crc_date(Crc::None) ;                                       // if not physically unlinked, node will be manual
 		actual_job = {} ;
 		polluted   = {} ;
@@ -723,26 +727,27 @@ namespace Engine {
 			}
 		DoWakeup :
 			if (prod_idx==NoIdx) {
-				if (!query) _set_no_job( ri , false/*query*/ ) ;                                                                   // no producing job
+				if ( !query && _set_no_job(ri,false/*query*/) && dry_run ) ri.dry_run_modif = true ;       // no producing job, when dry_run, file is not unlinked but is deemed modified
 				set_status(NodeStatus::None) ;
-				chk_regenerate = false ;                                                                                           // cannot regenerate from nothing
+				chk_regenerate = false ;                                                                   // cannot regenerate from nothing
 			} else if (multi[0]!=NoIdx) {
-				SWEAR(multi[1]!=NoIdx) ;                                                                                           // both must contain a valid index or none of them
+				SWEAR(multi[1]!=NoIdx) ;                                                                   // both must contain a valid index or none of them
 				set_status(NodeStatus::Multi) ;
 				trace("multi",ri,multi) ;
 				/**/                     req->audit_node(Color::Err ,"multi",idx()                     ) ;
 				/**/                     req->audit_info(Color::Note,"at least 2 rules match :"      ,1) ;
 				for( RuleIdx i : multi ) req->audit_info(Color::Note,job_tgts[i]->rule()->user_name(),2) ;
-				chk_regenerate = false ;                                                                                           // cannot regenerate from multi
+				chk_regenerate = false ;                                                                   // cannot regenerate from multi
 			} else {
 				set_conform_idx(prod_idx) ;
 				JobTgt const& jt = job_tgts[prod_idx] ;
 				// this may occur in case of phony target (or star-target in error which is deemed phony) that is non-existent (but deemed produced)
-				if ( actual_job!=jt && buildable!=Buildable::Codec ) {                                                             // codec files may not have actual_job
-					if (!dry_run      ) actual_job = jt ;                                                                          // we are actually produced non-existent by our official job
+				if ( actual_job!=jt && buildable!=Buildable::Codec ) {                                     // codec files may not have actual_job
+					if (!dry_run      ) actual_job = jt ;                                                  // we are actually produced non-existent by our official job
 					if (crc!=Crc::None) {
 						if (dry_run) {
-							triggered = true/*triggered*/ ;
+							triggered        = true ;
+							ri.dry_run_modif = true ;                                                      // file is not unlinked but is deemed modified
 							ri.req->would_audit_node( Color::Warning , "unlink" , idx() ) ;
 						} else {
 							::string n = name() ;

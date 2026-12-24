@@ -34,12 +34,12 @@ void RealPathEnv::operator>>(::string& os) const {       // START_OF_NO_COV
 
 // /!\ : this code must be in sync with RealPath::solve
 ::pair_s<FileLoc> RealPathEnv::file_loc(::string const& real) const {
-	::string abs_real = mk_glb(real,repo_root_s) ;
-	if (+tmp_dir_s) { if (abs_real.starts_with(tmp_dir_s   )) return { abs_real , FileLoc::Tmp } ; }
+	::string abs_real = mk_glb(real,repo_root_s) ; if ( real==".." || real.ends_with("/..") ) abs_real = mk_canon(abs_real) ; // mk_glb does not handle a terminal .., which would make parent ...
+	if (+tmp_dir_s) { if (abs_real.starts_with(tmp_dir_s   )) return { abs_real , FileLoc::Tmp } ; }                          // ... of repo look like lying in repo
 	else            { if (abs_real.starts_with(P_tmpdir "/")) return { abs_real , FileLoc::Tmp } ; }
 	//
 	if (abs_real.starts_with("/proc/")) return { abs_real , FileLoc::Proc } ;
-	if (abs_real.starts_with("/dev/" )) return { abs_real , FileLoc::Proc } ; // cf. RealPath::solve
+	if (abs_real.starts_with("/dev/" )) return { abs_real , FileLoc::Proc } ;                                                 // cf. RealPath::solve
 	//
 	::string rel_real = is_abs(real) ? mk_lcl(real,repo_root_s) : real ;
 	if (abs_real.starts_with(substr_view(repo_root_s,0,repo_root_s.size()-1)))

@@ -600,7 +600,7 @@ static bool/*done*/ _do_magic_symlinkat( uint64_t args[6] ) {
 			HDR0(move_mount,(sd,sp,dd,dp,f)) ;
 			NO_SERVER(move_mount) ;
 			Solve   ( {sd,sp} , !(f&MOVE_MOUNT_F_SYMLINKS) , false/*read*/ , Comment::move_mount ) ;
-			Mount r {     dp  , !(f&MOVE_MOUNT_T_SYMLINKS) ,                 Comment::move_mount } ;
+			Mount r { {dd,dp} , !(f&MOVE_MOUNT_T_SYMLINKS) ,                 Comment::move_mount } ;
 			return r(orig(sd,sp,dd,dp,f)) ;
 		}
 	#endif
@@ -746,11 +746,12 @@ static bool/*done*/ _do_magic_symlinkat( uint64_t args[6] ) {
 	//
 
 	// access
-	// exe bit is part of file crc
+	// only exe bit is part of file crc but we are always sensitive to file existence
 	#define ACCESS(libcall,args,no_follow,c,...) \
-		HDR1(libcall,p,args) ; \
-		if (m&X_OK) { Stat  r{ __VA_ARGS__ ,no_follow,Access::Reg  ,c} ; return r(orig args) ; } \
-		else        { Solve r{ __VA_ARGS__ ,no_follow,false/*read*/,c} ; return r(orig args) ; }
+		HDR1(libcall,p,args) ;                           \
+		Access a = m&X_OK ? Access::Reg : Access::Stat ; \
+		Stat   r { __VA_ARGS__ , no_follow , a , c } ;   \
+		return r(orig args) ;
 	//                                                                      no_follow
 	int access    (      CC* p,int m      ) NE { ACCESS(access    ,(  p,m  ),false   ,Comment::access    ,   p ) }
 	int eaccess   (      CC* p,int m      ) NE { ACCESS(eaccess   ,(  p,m  ),false   ,Comment::eaccess   ,   p ) }

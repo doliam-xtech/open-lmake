@@ -305,9 +305,9 @@ namespace Engine {
 	}
 
 	void Req::_do_chk_end() {
-		Job  job     = self->job                    ;
-		bool done    = job->c_req_info(self).done() ;
-		bool job_err = !done || job->err()          ;
+		Job  job     = self->job                                                          ;
+		bool done    = job->c_req_info(self).done()                                       ;
+		bool job_err = !done || ( job->err() && !job->c_req_info(self).dry_run_reported ) ; // when dry_run, if job has been reported, assume it will be correctly built
 		Trace trace("chk_end",self,job,STR(job_err),job->run_status,job->status,STR(done)) ;
 		//
 		// refresh codec files
@@ -503,8 +503,8 @@ namespace Engine {
 			static ::string src_msg       = "file is a source"       ;
 			static ::string anti_msg      = "file is anti"           ;
 			if (job_up_to_date) {
-				if (job->err()) audit_info( Color::Err  , plain_err_msg , job->name() ) ;
-				else            audit_info( Color::Note , plain_ok_msg  , job->name() ) ;
+				if (job->err()) audit_info( Color::Err  , plain_err_msg+" :" , job->name() ) ;
+				else            audit_info( Color::Note , plain_ok_msg +" :" , job->name() ) ;
 			} else if (+node_up_to_dates) {
 				size_t w = 0 ;
 				for( Node n : node_up_to_dates ) n->set_buildable() ;

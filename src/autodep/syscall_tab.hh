@@ -86,11 +86,14 @@ struct SyscallDescr {
 #define ENUMERATE_PATH_LIBCALLS \
 ,	LIBCALL_ENTRY(access                ) \
 ,	LIBCALL_ENTRY(canonicalize_file_name) \
+,	LIBCALL_ENTRY(eaccess               ) \
+,	LIBCALL_ENTRY(euidaccess            ) \
 ,	LIBCALL_ENTRY(faccessat             ) \
 ,	LIBCALL_ENTRY(mkdir                 ) \
 ,	LIBCALL_ENTRY(mkdirat               ) \
 ,	LIBCALL_ENTRY(mknod                 ) \
 ,	LIBCALL_ENTRY(mknodat               ) \
+,	LIBCALL_ENTRY(name_to_handle_at     ) \
 ,	LIBCALL_ENTRY(opendir               ) \
 ,	LIBCALL_ENTRY(realpath              ) \
 ,	LIBCALL_ENTRY(__realpath_chk        ) \
@@ -169,6 +172,7 @@ struct SyscallDescr {
 ,	LIBCALL_ENTRY(creat           ) \
 ,	LIBCALL_ENTRY(dup2            ) \
 ,	LIBCALL_ENTRY(dup3            ) \
+,	LIBCALL_ENTRY(__dup2          ) \
 ,	LIBCALL_ENTRY(execl           ) \
 ,	LIBCALL_ENTRY(execle          ) \
 ,	LIBCALL_ENTRY(execlp          ) \
@@ -199,6 +203,8 @@ struct SyscallDescr {
 ,	LIBCALL_ENTRY(__open_2        ) \
 ,	LIBCALL_ENTRY(openat          ) \
 ,	LIBCALL_ENTRY(__openat_2      ) \
+,	LIBCALL_ENTRY(posix_spawn     ) \
+,	LIBCALL_ENTRY(posix_spawnp    ) \
 ,	LIBCALL_ENTRY(readlink        ) \
 ,	LIBCALL_ENTRY(readlinkat      ) \
 ,	LIBCALL_ENTRY(__readlinkat_chk) \

@@ -277,5 +277,6 @@ int main( int argc , char* argv[] ) {
 	//                    ^^^^^^^^^^^^
 	if (n_conflicts) Fd::Stdout.write(cat("\n",n_conflicts," jobs were finally not kept\n")) ;
 	//
+	unlnk(File(PRIVATE_ADMIN_DIR_S "rescue")) ;                                         // store has been rebuilt from scratch, there is nothing left to rescue for next lcache_server
 	exit(Rc::Ok) ;
 }

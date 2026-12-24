@@ -396,7 +396,7 @@ namespace Disk {
 		if (rc!=0) {
 			if (errno==EBUSY) {                                                                                    // rename may be busy while equivalent link/unlink may work
 				rc = ::linkat( src.at,src.file.c_str() , dst.at,dst.file.c_str() , 0/*flags*/ ) ;
-				if (rc==EEXIST) {
+				if ( rc!=0 && errno==EEXIST ) {
 					/**/       rc = ::unlinkat( dst.at,dst.file.c_str() ,                           0/*flags*/ ) ; // rename replaces dest, but link does not, so unlink first
 					if (rc==0) rc = ::linkat  ( src.at,src.file.c_str() , dst.at,dst.file.c_str() , 0/*.    */ ) ;
 				}

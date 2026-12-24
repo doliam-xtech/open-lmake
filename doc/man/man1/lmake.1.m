@@ -121,6 +121,7 @@ Because most of the time there is a single target, this ensures that there is a 
 Item(B_(-n),B_(--dry-run))
 Report what actions would be performed without actually executing them.
 This assumes no job would be steady (unless regenerated such as if a target has been unlinked but no deps were modified) and no new deps would be discovered.
+Reported jobs are assumed to succeed, so the exit status is non-zero only if some targets could not be built even so (e.g. because a job in error would not be rerun).
 
 Item(B_(-N) I_(nice_val),B_(--nice)=I_(nice_val))
 Apply the specified nice value to all jobs.

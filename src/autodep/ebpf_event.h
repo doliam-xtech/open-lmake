@@ -35,6 +35,8 @@ typedef uint16_t EbpfFlags      ;
 typedef uint8_t  EbpfMagicFlags ;
 // END_OF_VERSIONING
 
+// EBPF_RING_BUF_SZ : comfortable : events are small as paths are relative to roots and uninteresting accesses are filtered out in the kernel
+// /!\ this memory is allocated in the kernel for each running job
 #define EBPF_RING_BUF_SZ     (1<<20              ) // must be a power of 2 at least 4096
 #define EBPF_RING_BUF_MARGIN (EBPF_RING_BUF_SZ>>2) // stop jobs when available room is below margin, restart them available data is below margin
 
@@ -105,7 +107,7 @@ typedef uint8_t  EbpfMagicFlags ;
 	static_assert( EBPF_SIGCONT == SIGCONT ) ;
 	static_assert( EBPF_SIGKILL == SIGKILL ) ;
 	static_assert( EBPF_SIGSTOP == SIGSTOP ) ;
-	#if defined(STATX_MODE) && defined(STATX_SIZ) && defined(STAX_TYPE)
+	#if defined(STATX_MODE) && defined(STATX_SIZE) && defined(STAX_TYPE)
 		static_assert( EBPF_STATX_MODE == STATX_MODE ) ;
 		static_assert( EBPF_STATX_SIZE == STATX_SIZE ) ;
 		static_assert( EBPF_STATX_TYPE == STATX_TYPE ) ;
@@ -377,6 +379,7 @@ typedef struct {
 	int            ns_lvl      ; // namespace level of tracer to retrieve pid/tid
 	bool           is_overlay  ; // true if any root_tab entry has is_overlay
 	bool           finalizing  ; // true if job is being finalized
+	bool           root_err    ; // true if an error occurred while inserting roots in root_tab
 	volatile bool  overflow    ; // true if ring buffer overflowed
 } EbpfJobInfo ;
 
