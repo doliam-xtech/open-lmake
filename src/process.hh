@@ -113,6 +113,8 @@ struct AutoServerBase {
 	size_t n_connections() const { return _slaves.size() ; }
 	// services
 	void start() ;
+	// static data
+	static bool s_keep_rescue ;            // if true <=> next server must rescue even if we exit cleanly, e.g. because store could not be flushed
 	// data
 	bool         is_daemon   = false ;     // config
 	bool         writable    = false ;     // .

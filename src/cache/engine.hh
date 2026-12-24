@@ -55,7 +55,6 @@ extern FileSync     g_file_sync    ; // file sync to be used by cache_server
 
 void cache_init       ( bool rescue , bool read_only=false ) ;
 void cache_empty_trash(                                    ) ;
-void cache_finalize   (                                    ) ;
 void cache_chk        (                                    ) ;
 void mk_room          ( Disk::DiskSz , Cjob keep_job       ) ;
 void mk_room          ( Disk::DiskSz                       ) ;

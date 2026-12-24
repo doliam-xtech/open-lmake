@@ -202,7 +202,6 @@ int main( int argc , char** argv ) {
 	//
 	cache_init(server.rescue) ;
 	bool interrupted = server.event_loop() ;
-	cache_finalize() ;
 	//
 	trace("done",STR(interrupted),New) ;
 	return interrupted ;

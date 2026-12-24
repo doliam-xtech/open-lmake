@@ -167,6 +167,8 @@ void Child::spawn() {
 // AutoServer
 //
 
+bool AutoServerBase::s_keep_rescue = false ;
+
 AutoServerBase::AutoServerBase(NewType) {
 	// SIGCHLD,SIGHUP,SIGINT : to capture it using signalfd
 	// SIGPIPE               : to generate error on write rather than a signal when reading end is dead
@@ -184,9 +186,9 @@ static ::pair_s/*fqdn*/<pid_t> _get_mrkr() {
 	}
 }
 static void _server_cleanup() {
-	Trace trace("_server_cleanup") ;
-	unlnk(File(ADMIN_DIR_S         "server")) ;
-	unlnk(File(PRIVATE_ADMIN_DIR_S "rescue")) ;
+	Trace trace("_server_cleanup",STR(AutoServerBase::s_keep_rescue)) ;
+	/**/                                unlnk(File(ADMIN_DIR_S         "server")) ;
+	if (!AutoServerBase::s_keep_rescue) unlnk(File(PRIVATE_ADMIN_DIR_S "rescue")) ;
 }
 void AutoServerBase::start() {
 	::pair_s<pid_t> mrkr      { fqdn() , ::getpid() } ;
@@ -222,7 +224,7 @@ void AutoServerBase::start() {
 		unlnk(tmp) ;
 		if (!ok) { trace("no_unlnk") ; throw ::pair_s<Rc>( cat(AdminDirS,"server : ",StrErr()) , Rc::Ok ) ; }
 		//vvvvvvvvvvvvvvvvvvvvvvv
-		::atexit(_server_cleanup) ;
+		::atexit(_server_cleanup) ;                                             // must be registered before handlers that flush store as they must be called before
 		//^^^^^^^^^^^^^^^^^^^^^^^
 		// if server marker is touched by user, we do as we received a ^C
 		// ideally, we should watch AdminDirS"server" before it is created to be sure to miss nothing, but inotify requires an existing file

@@ -6,6 +6,7 @@
 #include "py.hh"  // /!\ must be included first as Python.h must be included first
 #include "app.hh"
 #include "disk.hh"
+#include "process.hh"
 
 #include "cache_utils.hh"
 #include "engine.hh"
@@ -28,6 +29,9 @@ CrunFile      _g_run_file       ;
 CnodeFile     _g_node_file      ;
 CnodesFile    _g_nodes_file     ;
 CcrcsFile     _g_crcs_file      ;
+
+// all files initialized in cache_init, separate from it as versioned code must stay steady
+static constexpr const char* StoreFiles[] = { "key" , "job_name" , "node_name" , "job" , "run" , "node" , "nodes" , "crcs" } ;
 
 // in order to take into account exe time relative to target size, several LRU lists are stored
 // each bucket correspond to a give target_size/exe_time (a rate in B/s) with a margin of ~5% to avoid too many buckets
@@ -127,6 +131,18 @@ void cache_chk() {
 	trace("done") ;
 }
 
+static void _cache_finalize() {
+	SyncGuard sync_guard { g_file_sync } ;
+	Trace trace("_cache_finalize") ;
+	// server marker is unlinked before files are unmapped, so modifications must be made visible from other hosts now
+	for( const char* f : StoreFiles )
+		if (!sync_guard.flush_content(g_store_dir_s+f)) {
+			trace("cannot_flush",f,StrErr()) ;
+			AutoServerBase::s_keep_rescue = true ; // next server may see a partial store
+		}
+	trace("done") ;
+}
+
 void cache_init( bool rescue , bool read_only ) {
 	Trace trace("cache_init",STR(rescue),STR(read_only)) ;
 	//
@@ -185,6 +201,8 @@ void cache_init( bool rescue , bool read_only ) {
 	} catch (::string const&) {}                                                              // best effort
 	//
 	SyncGuard sync_guard { g_file_sync } ;
+	for( const char* f : StoreFiles ) sync_guard.access_content(g_store_dir_s+f) ;
+	if (!read_only) ::atexit(_cache_finalize) ; // handlers are called in reverse order, so this is called before server marker is unlinked, including if we exit because of an error
 	// START_OF_VERSIONING CACHE
 	{ ::string file=g_store_dir_s+"key"       ; sync_guard.access(file) ; _g_key_file      .init( file , !read_only ) ; }
 	{ ::string file=g_store_dir_s+"job_name"  ; sync_guard.access(file) ; _g_job_name_file .init( file , !read_only ) ; }
@@ -213,20 +231,6 @@ void cache_empty_trash() {
 	Trace trace("cache_empty_trash",CjobData::s_trash.size(),CnodeData::s_trash.size()) ;
 	CjobData ::s_empty_trash() ;
 	CnodeData::s_empty_trash() ;
-	trace("done") ;
-}
-
-void cache_finalize() {
-	SyncGuard sync_guard { g_file_sync } ;
-	Trace trace("cache_finalize") ;
-	sync_guard.change(g_store_dir_s+"key"      ) ;
-	sync_guard.change(g_store_dir_s+"job_name" ) ;
-	sync_guard.change(g_store_dir_s+"node_name") ;
-	sync_guard.change(g_store_dir_s+"job"      ) ;
-	sync_guard.change(g_store_dir_s+"run"      ) ;
-	sync_guard.change(g_store_dir_s+"node"     ) ;
-	sync_guard.change(g_store_dir_s+"nodes"    ) ;
-	sync_guard.change(g_store_dir_s+"crcs"     ) ;
 	trace("done") ;
 }
 

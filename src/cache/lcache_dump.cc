@@ -93,7 +93,5 @@ int main( int argc , char* argv[]) {
 		,	" : " ,           n->name()
 		,'\n')) ;
 	//
-	cache_finalize() ;
-	//
 	return 0 ;
 }

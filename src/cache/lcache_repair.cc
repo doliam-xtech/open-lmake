@@ -213,7 +213,6 @@ static CrunIdx/*n_conflicts*/ _repair(DryRunDigest const& dry_run) {
 	//
 	AcFd(g_repo_keys_file,{O_WRONLY|O_TRUNC|O_CREAT}).write(keys_str) ;
 	cache_empty_trash() ;
-	cache_finalize   () ;
 	return n_conflicts ;
 }
 

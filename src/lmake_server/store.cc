@@ -228,8 +228,37 @@ namespace Engine::Persistent {
 		catch (...) { g_config = new Config                                                                         ;                           }
 	}
 
+	// all files initialized in _init_srcs_rules, separate from it as versioned code must stay steady
+	static constexpr const char* StoreFiles[] = { "rule" , "job" , "job_name" , "deps" , "targets" , "node" , "node_name" , "job_tgts" , "rule_crc" , "rule_tgts" , "sfxs" , "pfxs" } ;
+
+	static FileSync _s_store_file_sync = {}/*garbage*/ ;
+
+	static void _init_store_file_sync() {
+		// even if all jobs are local, in which case file_sync is forced to None, successive servers may run on different hosts
+		FileSync file_sync = g_config->has_remote_backends ? g_config->file_sync : FileSync::Auto ;
+		try                     { _s_store_file_sync = auto_file_sync( file_sync , g_config->local_admin_dir_s ) ; } // store may lie in a filesystem different from repo
+		catch (::string const&) { _s_store_file_sync = FileSync::Dir                                             ; } // unknown filesystem, be pessimistic
+	}
+
+	static void _flush_store() {
+		Trace trace("_flush_store",_s_store_file_sync) ;
+		SyncGuard sync_guard { _s_store_file_sync } ;
+		for( const char* f : StoreFiles )
+			if (!sync_guard.flush_content(cat(g_config->local_admin_dir_s,"store/",f))) {
+				trace("cannot_flush",f,StrErr()) ;
+				AutoServerBase::s_keep_rescue = true ; // next server may see a partial store
+			}
+		trace("done") ;
+	}
+
 	static void _init_srcs_rules(bool rescue) {
 		Trace trace("_init_srcs_rules",STR(rescue)) ;
+		//
+		_init_store_file_sync() ;
+		{	SyncGuard sync_guard { _s_store_file_sync } ;
+			for( const char* f : StoreFiles ) sync_guard.access_content(cat(g_config->local_admin_dir_s,"store/",f)) ;
+		}
+		if (g_writable) ::atexit(_flush_store) ; // handlers are called in reverse order, so this is called before server marker is unlinked, including if we exit because of an error
 		//
 		// START_OF_VERSIONING REPO
 		::string dir_s = g_config->local_admin_dir_s+"store/" ;

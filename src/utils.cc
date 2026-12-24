@@ -432,6 +432,26 @@ void SyncGuardReaddir::flush() {
 	to_stamp_dirs_s.clear() ;
 }
 
+void SyncGuard::access_content(FileRef path) {
+	switch (index()) {                                                     // PER_FILE_SYNC : add entry here
+		case 0 : return ;                                                  // fast path : avoid reloading file
+		case 1 :
+		case 2 : access(path) ; break ;
+	DF}                                                                    // NO_COV
+	AcFd fd { path , {.err_ok=true} } ; if (!fd) return ;                  // file does not exist yet
+	::fdatasync    ( fd                                                ) ; // only clean pages can be dropped
+	::posix_fadvise( fd , 0/*offset*/ , 0/*len*/ , POSIX_FADV_DONTNEED ) ; // len==0 means up to eof
+}
+bool/*ok*/ SyncGuard::flush_content(FileRef path) {
+	switch (index()) {                                                     // PER_FILE_SYNC : add entry here
+		case 0 : return true ;                                             // fast path
+		case 1 :
+		case 2 : change(path) ; break ;
+	DF}                                                                    // NO_COV
+	AcFd fd { path , {.err_ok=true} } ; if (!fd) return errno==ENOENT ;    // nothing to flush if file does not exist
+	return ::fdatasync(fd)==0 ;                                            // including pages modified through mapping
+}
+
 //
 // string
 //

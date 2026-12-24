@@ -728,7 +728,7 @@ struct SyncGuard : ::variant< ::monostate , SyncGuardDir , SyncGuardReaddir > {
 			case FileSync::Dir     : emplace<1>() ; break ;
 			case FileSync::Readdir : emplace<2>() ; break ;
 			case FileSync::Afs     :                break ;       // AFS is reliable (after AI advice)
-			case FileSync::Beegfs  : emplace<1>() ; break ;       // BeeGFS with tuneCoherentBuffers=0 has been observed ok with dir access
+			case FileSync::Beegfs  : emplace<1>() ; break ;       // BeeGFS with tuneCoherentBuffers=0 has been observed ok with dir access, except for files modified in place, cf access_content
 			case FileSync::Ceph    :                break ;       // ceph has been tested as reliable
 			case FileSync::Gpfs    :                break ;       // GPFS is reliable (after AI advice)
 			case FileSync::Lustre  : emplace<2>() ; break ;       // Lustre requires reading dir (after AI advice)
@@ -773,6 +773,10 @@ struct SyncGuard : ::variant< ::monostate , SyncGuardDir , SyncGuardReaddir > {
 		change(path) ;
 		return path ;
 	}
+	// path is a file which is modified in place (e.g. because it is mapped) by several hosts in turn
+	// dir access is not enough : pages cached by a previous process on this host may be considered valid while content has been modified by another host
+	void       access_content(FileRef path) ;                     // must be called before reading or mapping file
+	bool/*ok*/ flush_content (FileRef path) ;                     // must be called after last modification and before any other host may access file, errno is set if !ok
 	void flush() {
 		switch (index()) {                                        // PER_FILE_SYNC : add entry here
 			case 0 :                          break ;
