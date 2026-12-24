@@ -477,6 +477,7 @@ A job is killed when:
 - `^C` is hit if it is not necessary for another running `lmake` command that has not received a `^C`.
 - When timeout is reached.
 - When `check_deps` is called and some deps are out-of-date.
+- When `job_exec`, the process that baby sits the job, receives a `SIGTERM`. In that case, the job is considered `lost`.
 
 The signals listed in this list are sent in turn, once every second.
 Longer interval can be obtained by inserting `0`'s. `0` signals are not sent and anyway, these would have no impact if they were.

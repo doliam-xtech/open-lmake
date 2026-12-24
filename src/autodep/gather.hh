@@ -34,6 +34,7 @@ enum class GatherKind : uint8_t { // epoll events
 ,	JobSlave
 ,	ServerMaster
 ,	ServerSlave
+,	Sigterm
 } ;
 
 enum class KillStep : uint8_t {
@@ -195,6 +196,7 @@ public :
 	::map_ss const*           env              = nullptr             ;
 	uset_s                    guards           ;                                              // dir creation/deletion that must be guarded against NFS
 	JobIdx                    job              = 0                   ;
+	bool                      kill_on_sigterm  = false               ;                        // if true <=> kill job when SIGTERM is received, INVARIANT : caller has blocked SIGTERM
 	::vector<uint8_t>         kill_sigs        ;                                              // signals used to kill job
 	bool                      live_out         = false               ;
 	::string                  lmake_root_s     ;

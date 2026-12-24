@@ -182,6 +182,9 @@ Crc mk_targets_crc(::vmap_s<TargetDigest> const& targets) {
 
 int main( int argc , char* argv[] ) {
 	Pdate    start_overhead { New }        ;
+	// necessary to capture them using signalfd, do it as soon as possible so that no SIGTERM is lost
+	// SIGTERM is only managed while job is running : before that, it stays pending, and after that, we just have to report so it is ignored
+	block_sigs({SIGCHLD,SIGTERM}) ;
 	SeqId    trace_id       = 0/*garbage*/ ;
 	uint64_t upload_key     = 0            ; // key used to identify temporary data uploaded to the cache
 	Crc      targets_crc    ;
@@ -213,7 +216,6 @@ int main( int argc , char* argv[] ) {
 	}                                                                                                                             // END_OF_NO_COV
 	g_user_trace->emplace_back( New/*date*/ , Comment::chdir , CommentExts() , no_slash(g_phy_repo_root_s) ) ;
 	Trace::s_sz = 10<<20 ;                                                                                                        // this is more than enough
-	block_sigs({SIGCHLD}) ;                                                                                                       // necessary to capture it using signalfd
 	app_init({ .chk_version=No , .trace=Yes , .trace_file=cat(g_phy_repo_root_s,PrivateAdminDirS,"trace/job_exec/",trace_id) }) ; // dont check version for perf, but trace nevertheless
 	//
 	{	Trace trace("main",Pdate(New),::span<char*>(argv,argc)) ;
@@ -268,19 +270,20 @@ int main( int argc , char* argv[] ) {
 		::string   repo_root_s    ;
 		if (!g_start_info.phy_lmake_root_s) g_start_info.phy_lmake_root_s = *g_lmake_root_s ;
 		//
-		g_gather.as_session    = true                           ;
-		g_gather.ddate_prec    = g_start_info.ddate_prec        ;
-		g_gather.job           = g_job                          ;
-		g_gather.kill_sigs     = ::move(g_start_info.kill_sigs) ;
-		g_gather.live_out      = g_start_info.live_out          ;
-		g_gather.method        = g_start_info.method            ;                                                                        // must precede g_gather.pre_enter()
-		g_gather.network_delay = g_start_info.network_delay     ;
-		g_gather.nice          = g_start_info.nice              ;
-		g_gather.rule          = g_start_info.rule              ;
-		g_gather.seq_id        = g_seq_id                       ;
-		g_gather.service_mngt  = g_service_mngt                 ;
-		g_gather.timeout       = g_start_info.timeout           ;
-		g_gather.user_trace    = g_user_trace                   ;
+		g_gather.as_session      = true                           ;
+		g_gather.ddate_prec      = g_start_info.ddate_prec        ;
+		g_gather.job             = g_job                          ;
+		g_gather.kill_on_sigterm = true                           ;                                                                      // job would survive if we were just terminated
+		g_gather.kill_sigs       = ::move(g_start_info.kill_sigs) ;
+		g_gather.live_out        = g_start_info.live_out          ;
+		g_gather.method          = g_start_info.method            ;                                                                      // must precede g_gather.pre_enter()
+		g_gather.network_delay   = g_start_info.network_delay     ;
+		g_gather.nice            = g_start_info.nice              ;
+		g_gather.rule            = g_start_info.rule              ;
+		g_gather.seq_id          = g_seq_id                       ;
+		g_gather.service_mngt    = g_service_mngt                 ;
+		g_gather.timeout         = g_start_info.timeout           ;
+		g_gather.user_trace      = g_user_trace                   ;
 		try {
 			g_gather.pre_enter() ;
 			g_start_info.enter(

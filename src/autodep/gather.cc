@@ -666,6 +666,7 @@ Status Gather::_exec_child() {
 	size_t                      kill_step         = 0              ;
 	bool                        seen_mount_chroot = false          ;
 	bool                        seen_panic        = false          ;
+	bool                        seen_sigterm      = false          ;
 	//
 	auto set_status = [&]( Status status_ , ::string const& msg_={} ) {
 		if (status==Status::New) status = status_ ;                     // only record first status
@@ -735,6 +736,10 @@ Status Gather::_exec_child() {
 	if (+server_master_fd) {
 		epoll.add_read(server_master_fd,Kind::ServerMaster) ;
 		trace("read_server_master",server_master_fd,"wait",_wait,+epoll) ;
+	}
+	if (kill_on_sigterm) {
+		epoll.add_sig( SIGTERM , Kind::Sigterm , false/*wait*/ ) ;
+		trace("read_sigterm","wait",_wait,+epoll) ;
 	}
 	trace("start","wait",_wait,+epoll) ;
 	for(;;) {
@@ -813,6 +818,11 @@ Status Gather::_exec_child() {
 					delayed_jerrs.erase(it) ;
 				}
 			} else if (_wait[Kind::ChildStart]) {                // handle case where we are killed before starting : create child when we have processed waiting connections from server
+				if (seen_sigterm) {
+					// dont start, exit loop
+					set_status( Status::EarlyLost , "job_exec received SIGTERM before job started" ) ;
+					break ;
+				}
 				try {
 					notify_fd = _spawn_child() ;                 // if method==ptrace|seccomp, notify end of child
 				} catch(::string const& e) {
@@ -928,6 +938,12 @@ Status Gather::_exec_child() {
 					/**/                   epoll.dec() ;                    // dont wait for new connections from job (but process those that come)
 					if (+server_master_fd) epoll.dec() ;                    // idem for connections from server
 					trace(kind,fd,"close",status,"wait",_wait,+epoll) ;
+				break ;
+				case Kind::Sigterm :
+					trace(kind,fd,"wait",_wait) ;
+					seen_sigterm = true ;
+					// if job is not started, seen_sigterm prevents it from starting, if it is done, nothing to do
+					kill( Status::LateLost , "job_exec received SIGTERM" ) ;
 				break ;
 				case Kind::JobMaster : {
 					SWEAR( fd==job_master_fd , fd,job_master_fd ) ;

@@ -218,7 +218,7 @@ Before, after and sometimes during job execution, a status line is written to th
 | `hit_rerun`          | same as `may_rerun` but deps were acquired from cache rather than from job execution                                                                     |
 | `hit_steady`         | same as `hit_done` and all targets have been observed to be identical to the last time job was executed                                                  |
 | `killed`             | job was killed after a ^C                                                                                                                                |
-| `lost`               | a system error (or an open-lmake bug) crashed job baby sitting                                                                                           |
+| `lost`               | a system error (or an open-lmake bug) crashed job baby sitting, or job baby sitting received a `SIGTERM`                                                  |
 | `lost_error`         | a severe system error leading open-lmake to think problem is not recovable or max retry after lost count is reached                                      |
 | `may_rerun`          | new deps have been discovered and job has to rerun unless such deps turn out to be ok during this execution                                              |
 | `missing`            | a source file is missing                                                                                                                                 |

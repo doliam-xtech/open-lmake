@@ -619,6 +619,30 @@ struct ChrootFiles {
 	::umap_s<bool/*created*/> store           = {}      ;
 } ;
 
+static pid_t _g_relay_pid = 0 ;                                      // pid to relay SIGTERM to, must be set before handler is installed
+static void _sigterm_handler(int sig) {                              // must be signal-safe
+	int sav_errno = errno ;
+	::kill(_g_relay_pid,sig) ;
+	errno = sav_errno ;
+}
+// when we fork, parent only waits for child, which actually manages the job
+// parent must stay alive until child is done (to clean up and because it is the process known from outside), so it relays SIGTERM rather than dying
+// INVARIANT : SIGTERM is blocked if and only if it is managed by caller, if it is not, there is nothing to relay
+// /!\ must not trace, cf callers
+static pid_t _wait_child( pid_t pid , int&/*out*/ wstatus ) {
+	bool relay = is_blocked_sig(SIGTERM) ;
+	if (relay) {
+		_g_relay_pid = pid ;
+		set_sig_handler<_sigterm_handler>(SIGTERM) ;
+		unblock_sigs({SIGTERM}) ;                                    // if a signal is pending, it is relayed now
+	}
+	siginfo_t si ;
+	int       rc = ::waitid( P_PID , pid , &si , WEXITED|WNOWAIT ) ;
+	if (relay) block_sigs({SIGTERM}) ;                               // once waited for, pid may be reused
+	if (rc<0 ) return rc ;
+	return ::waitpid( pid , &wstatus , 0/*flags*/ ) ;
+}
+
 void JobSpace::enter(
 	::vector_s&              /*out  */ report
 ,	::string  &              /*.    */ repo_root_s
@@ -701,7 +725,7 @@ void JobSpace::enter(
 			// /!\ it is forbidden to trace here are the trace mapping is shared with child but pointers will live independently
 			try {
 				int   wstatus   ;
-				pid_t child_pid = ::waitpid( pid , &wstatus , 0/*flags*/ ); throw_unless(child_pid!=-1 , "cannot wait (",StrErr(),") for job to finsh" ) ;
+				pid_t child_pid = _wait_child( pid , /*out*/wstatus ) ; throw_unless(child_pid!=-1 , "cannot wait (",StrErr(),") for job to finsh" ) ;
 				try { unlnk( phy_tmp_dir_s , {.abs_ok=true,.dir_ok=true} ) ; } catch (::string const&) {}                   // clean tmp from outside namespace when child is done
 				::_exit(mimic_wstatus(wstatus)) ;                                                                           // all other cleanups are done by the child, so nothing to do here
 			} catch (::string const& e) {
@@ -726,7 +750,7 @@ void JobSpace::enter(
 			// /!\ dont trace here, in parent, to avoid clash with tracing in child
 			throw_unless( child_pid!=-1 , "cannot set up to wait (",StrErr(),") for job to finsh" ) ;
 			int wstatus ;
-			if ( ::waitpid(child_pid,&wstatus,0/*options*/)<0 ) {
+			if ( _wait_child( child_pid , /*out*/wstatus )<0 ) {
 				Fd::Stderr.write(cat("cannot wait (",StrErr(),") for job to finsh" )) ;
 				::_exit(+Rc::System) ;                                                       // all the cleanup is done by the child, so nothing to do here
 			}
@@ -1167,7 +1191,7 @@ void JobStartRpcReply::mk_lmake_version() {
 		lmake_version.py2_ld_library_path = PY2_LD_LIBRARY_PATH ;
 		return ;
 	}
-	try {            // if using a different lmake, we must check compatibility and extract system info
+	try {                    // if using a different lmake, we must check compatibility and extract system info
 		uint64_t v_job = 0 ;
 		for( ::string const& line : AcFd(phy_lmake_root_s+"_lib/version.py",{.err_ok=true}).read_lines() ) {
 			if (line[0]=='#') continue ;

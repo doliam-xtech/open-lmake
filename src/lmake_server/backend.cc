@@ -705,8 +705,8 @@ namespace Backends {
 			//              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 			if ( !ok && is_lost(digest.status) && is_ok(digest.status)!=No )
 				digest.status = digest.status==Status::EarlyLost ? Status::EarlyLostErr : Status::LateLostErr ;
-			if      (+msg                           ) { jerr.msg_stderr.msg <<add_nl<< msg                      ; digest.has_msg_stderr = true ; }
-			else if (digest.status==Status::LateLost) { jerr.msg_stderr.msg <<add_nl<< "vanished after start\n" ; digest.has_msg_stderr = true ; }
+			if      ( +msg                                                    ) { jerr.msg_stderr.msg <<add_nl<< msg                      ; digest.has_msg_stderr = true ; }
+			else if ( digest.status==Status::LateLost && !jerr.msg_stderr.msg ) { jerr.msg_stderr.msg <<add_nl<< "vanished after start\n" ; digest.has_msg_stderr = true ; }
 			digest.local_reason = entry.submit_info.local_reason ;
 			_s_start_tab_erase(it) ;
 		}
