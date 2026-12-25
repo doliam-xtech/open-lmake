@@ -183,6 +183,38 @@ static ::pair_s/*fqdn*/<pid_t> _get_mrkr() {
 		return { {}/*fqdn*/ , 0/*pid*/ } ;
 	}
 }
+
+// sense_process is not enough :
+// - server may be a zombie (e.g. lcache_server is not waited for by the lmake_server that launched it)
+// - server may have crashed and its pid may have been reused by another process
+// in doubt, return true as wrongly considering a server as dead may lead to 2 servers running on the same store
+static bool/*alive*/ _sense_server( pid_t pid , ::string const& exe_name ) {
+	Trace trace("_sense_server",pid,exe_name) ;
+	if (!sense_process(pid)) { trace("no_process") ; return false ; }
+	if (pid==::getpid()    ) { trace("own_pid"   ) ; return false ; }                                         // we are not the server we are looking for, so pid has been reused
+	//
+	::string stat ;
+	try                     { stat = AcFd(cat("/proc/",pid,"/stat")).read() ; }
+	catch (::string const&) { trace("no_stat") ; return true ;                }
+	// format is "pid (comm) state <numbers>" (cf man 5 proc), comm may contain anything, including ") ", hence rfind
+	size_t start = stat.find ('(' ) ; if (start==Npos) { trace("bad_format",stat) ; return true ; }
+	size_t end   = stat.rfind(") ") ; if (end  ==Npos) { trace("bad_format",stat) ; return true ; }
+	start += 1 ;
+	//
+	static constexpr size_t CommSz = 15 ;                                                                     // comm is truncated by kernel
+	if (stat.substr(start,end-start)!=exe_name.substr(0,CommSz)) { trace("other_exe",stat) ; return false ; }
+	//
+	::vector_s fields = split(stat.substr(end+2)) ;                                                           // fields[0] is state, which is field 3 in man
+	if (fields.size()<18) { trace("bad_format",stat) ; return true ; }
+	switch (fields[0][0]) {
+		case 'X' :
+		case 'Z' :                                                                                            // main thread is dead, but process is still alive if there are other threads
+			if (from_string<size_t>(fields[17])<=1) { trace("dead",stat) ; return false ; }
+		break ;
+	DN}
+	return true ;
+}
+
 static void _server_cleanup() {
 	Trace trace("_server_cleanup") ;
 	unlnk(File(ADMIN_DIR_S         "server")) ;
@@ -197,7 +229,7 @@ void AutoServerBase::start() {
 		throw ::pair_s<Rc>( cat("server already running on ",file_mrkr.first) , Rc::Ok ) ; // must be ok in case of race to distinguish from real error
 	}
 	if (file_mrkr.second) {
-		if (sense_process(file_mrkr.second)) {                                  // another server exists on same host
+		if (_sense_server(file_mrkr.second,base_name(get_exe()))) {             // another server exists on same host
 			trace("already_existing",file_mrkr) ;
 			throw ::pair_s<Rc>( "server already running" , Rc::Ok ) ;           // must be ok in case of race to distinguish from real error
 		}
@@ -242,6 +274,7 @@ static int/*rc*/ _pre_exec(void* arg) {
 
 ::pair<ClientSockFd,pid_t> connect_to_server( bool try_old , uint64_t magic , ::vector_s&& cmd_line , uint64_t version , ::string const& dir_s , Channel chnl ) {
 	Trace trace(chnl,"connect_to_server",magic,cmd_line) ;
+	::string exe_name         = base_name(cmd_line[0])                                         ;                              // before cmd_line is moved
 	::string file_service_str ;
 	bool     server_is_local  = false/*garbage*/                                               ;
 	pid_t    server_pid       = 0                                                              ;
@@ -274,7 +307,7 @@ static int/*rc*/ _pre_exec(void* arg) {
 			file_service_str = ::move            (server_lines[0])      ;
 			server_pid       = from_string<pid_t>(server_lines[1])      ;
 			server_is_local  = fqdn()==SockFd::s_host(file_service_str) ;
-			if ( server_is_local && !sense_process(server_pid) ) {
+			if ( server_is_local && !_sense_server(server_pid,exe_name) ) {
 				trace("vanished",server_pid,dir_s) ;
 				Fd::Stderr.write(cat("server (pid=",server_pid,") has vanished\n")) ;
 				goto LaunchServer ;
@@ -314,10 +347,10 @@ static int/*rc*/ _pre_exec(void* arg) {
 			now.sleep_until() ;
 		}
 	}
-	::string msg = "cannot connect to nor launch "+base_name(server.cmd_line[0]) ;
+	::string msg = "cannot connect to nor launch "+exe_name ;
 	if (try_old) {
 		msg << ", consider :\n" ;
-		if ( server_pid && (!server_is_local||sense_process(server_pid)) ) {
+		if ( server_pid && (!server_is_local||_sense_server(server_pid,exe_name)) ) {
 			/**/                  msg << '\t'                                         ;
 			if (!server_is_local) msg << "ssh "<<SockFd::s_host(file_service_str)+' ' ;
 			/**/                  msg << "kill "<<server_pid                          ;
