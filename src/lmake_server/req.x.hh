@@ -110,8 +110,8 @@ namespace Engine {
 
 	struct ReqStats {
 	private :
-		static bool   s_valid_cur(JobStep i) {                         return i>=JobStep::MinCurStats && i<=JobStep::MaxCurStats1 ; }
-		static size_t s_mk_idx   (JobStep i) { SWEAR(s_valid_cur(i)) ; return +i-+JobStep::MinCurStats                            ; }
+		static bool   s_valid_cur(JobStep i) {                         return within1( i ,  JobStep::MinCurStats , JobStep::MaxCurStats1 ) ; }
+		static size_t s_mk_idx   (JobStep i) { SWEAR(s_valid_cur(i)) ; return         +i - +JobStep::MinCurStats                           ; }
 		//services
 	public :
 		JobIdx const& cur(JobStep i) const { SWEAR( s_valid_cur(i) ) ; return _cur[s_mk_idx(i)] ; }

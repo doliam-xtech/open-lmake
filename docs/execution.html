@@ -238,6 +238,15 @@ So open-lmake reverts to letting the user deal with this question, using an opt-
 <p>This is because open-lmake cannot track accesses as reported files will have their mounted names rather than their real underlying names.</p>
 <p>Setting the <code>mount_chroot_ok</code> rule attribute allow both.
 Although separately such calls cannot be reliable, doing both in a sound way can restore consistency if names are transported to a chrooted environment through bind mounts.</p>
+<h3 id="end-of-job"><a class="header" href="#end-of-job">end of job</a></h3>
+<p>A job ends when its top-level process ends.</p>
+<p>At that time, remainging processes are killed when:</p>
+<ul>
+<li><code>kill_daemons</code> rule attribute is set</li>
+<li><code>autodep</code> is <code>ebpf</code></li>
+<li>a namespace was created, namely if any of <code>chroot</code>, <code>lmake_view</code>, <code>repo_view</code>, <code>repo_view</code> or <code>views</code> rule attributes are set</li>
+</ul>
+<p>In all other cases, it is the user responsibility to ensure no such process are left living as any modification to the repo made at that time could be missed to be a consequence of job execution.</p>
 <h3 id="being-a-target"><a class="header" href="#being-a-target">Being a target</a></h3>
 <p>A file may be a target from the begining of the job execution, or it may become a target during job execution.
 In the latter case, it is not a target until the point where it becomes one.

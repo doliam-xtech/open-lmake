@@ -82,19 +82,19 @@ public :
 	//
 	void chdir() ;
 	::string cwd() {
-		if ( !tid && ::getpid()!=_cwd_pid ) chdir() ;                 // refresh _cwd if it was updated in the child part of a clone
+		if ( !pid && ::getpid()!=_cwd_pid ) chdir() ;                 // refresh _cwd if it was updated in the child part of a clone
 		return _cwd ;
 	}
 private :
 	size_t _find_src_idx(::string const& real) const ;
 	// data
 public :
-	pid_t              tid = 0       ;
+	pid_t              pid = 0       ;                                // as far as we are concerned, there is no differences between threads of a process ; cwd and fd's are the same
 	RealPathEnv const* env = nullptr ;
 private :
 	::vector_s         _abs_src_dirs_s ;                              // this is an absolute version of src_dirs
 	size_t             _repo_root_sz   = 0 ;
 	::string           _cwd            ;
-	pid_t              _cwd_pid        = 0 ;                          // pid for which _cwd is valid if tid==0
+	pid_t              _cwd_pid        = 0 ;                          // pid for which _cwd is valid if pid==0
 	SyncGuard          _nfs_guard      ;
 } ;

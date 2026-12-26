@@ -57,7 +57,7 @@ int/*rc*/ AutodepPtrace::s_prepare_child(void*) {
 namespace {
 
 	struct TidInfo {
-		static constexpr Bool3 Is32Dflt = HAS_32 ? Maybe : sizeof(void*)==8 ? No : Yes ;
+		static constexpr Bool3 Is32Dflt = sizeof(void*)==8 ? Maybe : sizeof(void*)==8 ? No : Yes ; // detect 32-bit even if !HAS_32
 		// cxtors & co
 		TidInfo() = default ;
 		TidInfo(pid_t tid) : record{New,tid} {}

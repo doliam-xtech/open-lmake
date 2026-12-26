@@ -20,7 +20,7 @@
 	X( access            , STAT      , -1 , 0   , -1 ,-1   ,  1 , -1  , -1 , 0                     ) \
 	X( faccessat         , STAT      ,  0 , 1   , -1 ,-1   ,  2 , -1  , -1 , 0                     ) /* flags is not implemented for faccessat (cf man 2 faccessat) */ \
 	X( faccessat2        , STAT      ,  0 , 1   , -1 ,-1   ,  2 ,  3  , -1 , EBPF_SC_MAY_NO_FOLLOW ) \
-	X( chdir             , PATH      , -1 , 0   , -1 ,-1   , -1 , -1  , -1 , 1                     ) \
+	X( chdir             , PATH      , -1 , 0   , -1 ,-1   , -1 , -1  , -1 , 0                     ) \
 	X( chmod             , UPDATE    , -1 , 0   , -1 ,-1   , -1 , -1  , -1 , 0                     ) \
 	X( fchmodat          , UPDATE    ,  0 , 1   , -1 ,-1   , -1 , -1  , -1 , 0                     ) /* flags is not implemented for fchmodat (cf man 2 fchmod)     */ \
 	X( chroot            , FORBIDDEN , -1 , 0   , -1 ,-1   , -1 , -1  , -1 , 0                     ) \

@@ -66,8 +66,8 @@ namespace Engine {
 	void JobReqInfo::set_step( Step s , Job j ) {
 		if (_step==s) return ;                    // fast path
 		//
-		if ( _step>=Step::MinCurStats && _step<Step::MaxCurStats1 ) { req->stats.cur(_step)-- ; if (_step==Step::Dep) req->stats.waiting_cost -= j->c_cost() ; }
-		if ( s    >=Step::MinCurStats && s    <Step::MaxCurStats1 ) { req->stats.cur(s    )++ ; if (s    ==Step::Dep) req->stats.waiting_cost += j->c_cost() ; }
+		if ( within1(_step,Step::MinCurStats,Step::MaxCurStats1) ) { req->stats.cur(_step)-- ; if (_step==Step::Dep) req->stats.waiting_cost -= j->c_cost() ; }
+		if ( within1(s    ,Step::MinCurStats,Step::MaxCurStats1) ) { req->stats.cur(s    )++ ; if (s    ==Step::Dep) req->stats.waiting_cost += j->c_cost() ; }
 		_step = s ;
 	}
 

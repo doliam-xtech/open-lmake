@@ -93,8 +93,8 @@ struct Record {
 		for( bool fast : {false,true} ) if (_s_report_fd[fast].fd==fd) _s_report_fd[fast].detach() ;
 	}
 	static void s_hide( uint min , uint max ) {
-		/**/                            if ( +_s_repo_root_fd    &&  uint(_s_repo_root_fd   .fd)>=min && uint(_s_repo_root_fd   .fd)<=max ) _s_repo_root_fd   .detach() ;
-		for( bool fast : {false,true} ) if ( +_s_report_fd[fast] &&  uint(_s_report_fd[fast].fd)>=min && uint(_s_report_fd[fast].fd)<=max ) _s_report_fd[fast].detach() ;
+		/**/                            if ( +_s_repo_root_fd    &&  within(uint(_s_repo_root_fd   .fd),min,max) ) _s_repo_root_fd   .detach() ;
+		for( bool fast : {false,true} ) if ( +_s_report_fd[fast] &&  within(uint(_s_report_fd[fast].fd),min,max) ) _s_report_fd[fast].detach() ;
 	}
 	// static data
 	static constexpr char                      SpecialSystemDirMsg[] = "/dev, /proc or /sys" ;

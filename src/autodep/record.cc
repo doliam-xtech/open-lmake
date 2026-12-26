@@ -90,7 +90,7 @@ Restart :
 			special = true ;
 			if ( !file[5]                      ) goto ReturnTrue  ; // /proc                   =>     simple
 			if ( file[5]!='/'                  ) goto ReturnFalse ; // false prefix            => not simple
-			if ( file[6]>='0' && file[6]<='9'  ) goto ReturnFalse ; // probably in /proc/<pid> => not simple
+			if ( within(file[6],'0','9')       ) goto ReturnFalse ; // probably in /proc/<pid> => not simple
 			if ( ::strncmp(file+6,"self",4)==0 ) goto ReturnFalse ; // probably in /proc/self  => not simple
 			pfx_sz = 6 ;
 		break ;
@@ -232,7 +232,7 @@ JobExecRpcReq::Id Record::report_access(JobExecRpcReq&& jerr) {
 	bool        may_write = jerr.digest.write==Maybe        ;
 	bool        need_id   = !id && may_write && +jerr.files ;
 	static_assert(sizeof(Jerr::Id)==8) ;                                                                                                          // else, rework shifting
-	if      (need_id   ) { now = New ; id = now.val() ; if (!_real_path.tid) id += Jerr::Id(::getpid())*((uint64_t(1)<<48)+(uint64_t(1)<<32)) ; } // .
+	if      (need_id   ) { now = New ; id = now.val() ; if (!_real_path.pid) id += Jerr::Id(::getpid())*((uint64_t(1)<<48)+(uint64_t(1)<<32)) ; } // .
 	else if (!jerr.date)   now = New ;
 	//
 	/**/                                                                 jerr.proc = JobExecProc::Access    ;
@@ -281,7 +281,7 @@ Record::Chmod::Chmod( Record& r , Path&& path , bool exe , bool no_follow , Comm
 }
 
 int Record::Chroot::operator()( Record& r , int rc ) {
-	if (rc==0) {
+	if ( rc==0 && !s_autodep_env().mount_chroot_ok ) {                                                         // if mount_chroot_ok, chroot is allowed and there is nothing to report
 		r.report_direct({.proc=JobExecProc::Chroot,.comment=Comment::chroot,.files={{real,FileInfo(real)}}}) ;
 		send_report(r) ;
 	}
@@ -327,7 +327,7 @@ Record::Lnk::Lnk( Record& r , Path&& src_ , Path&& dst_ , bool no_follow , Comme
 }
 
 int Record::Mount::operator()( Record& r , int rc ) {
-	if (rc==0) {
+	if ( rc==0 && !s_autodep_env().mount_chroot_ok ) {                                                       // if mount_chroot_ok, mount is allowed and there is nothing to report
 		r.report_direct({.proc=JobExecProc::Mount,.comment=Comment::mount,.files={{real,FileInfo(real)}}}) ;
 		send_report(r) ;
 	}

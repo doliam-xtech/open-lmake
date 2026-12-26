@@ -33,15 +33,18 @@ namespace EbpfDaemon {
 	inline std::string get_sock_name(                      ) { return get_file_name("sock") ; }
 
 	struct Reply {
-		EbpfJobId job_id    = 0  ;
-		uint64_t  cookie[2] = {} ;
+		EbpfJobId job_id = 0  ;
+		EbpfHash  cookie = {} ;
 	} ;
 
 	struct RingBufBase {
+		static constexpr int Timeout = 60 ;
+		//
 		static void s_start_job() ;                                                                                              // called by top level job thread
 		static void s_finalize () ;                                                                                              // called by tracer
 		// statics
-		std::string s_mk_path(std::string_view) ;
+	protected :
+		std::string _s_mk_path(std::string_view) ;
 	public :
 		// cxtors & co
 		RingBufBase(                  ) = default ;
@@ -52,8 +55,8 @@ namespace EbpfDaemon {
 		bool operator+() const { return _ring_buf_fd>=0 ; }
 		bool operator!() const { return !+*this         ; }
 		// services
-		bool/*ok*/ connect_to_daemon(                                                     ) ;
-		void       add_root         ( EbpfRootInfo , std::string const& , bool add_uphill ) ;                                    // called from tracer
+		bool/*ok*/ connect_to_daemon(                                                                ) ;
+		void       add_root         ( std::string const& root_s , EbpfRootId , bool is_overlay=false ) ;                         // called from tracer
 		// data
 		Reply          reply       ;
 		EbpfMagicFlags magic_flags = 0 ;
@@ -120,7 +123,7 @@ namespace EbpfDaemon {
 			ThreadCtx*          ctx = nullptr                                 ;
 			//
 			if      (hdr.kind==EBPF_JOB_START) _job = hdr.key.job ;
-			else if (hdr.key.job!=_job       ) return ;                                                                        // dangling event, not for us
+			else if (hdr.key.job!=_job       ) return ;                                             // dangling event, not for us
 			switch (hdr.kind) {
 				case EBPF_JOB_START    :
 				case EBPF_THREAD_START : if ( !_ctxs.insert({ hdr.key.thread , {hdr.start} }).second ) throw "double thread start"s         ;                      return ;
@@ -131,7 +134,8 @@ namespace EbpfDaemon {
 			try { ctx = &_ctxs.at(hdr.key.thread) ; } catch (...) { throw "no thread start"s ; }
 			//
 			if (hdr.kind>=EBPF_HAS_DATA) {
-				std::string path = s_mk_path({ static_cast<const char*>(data)+sizeof(EbpfEventHdr) , sz-sizeof(EbpfEventHdr) }) ;
+				size_t      off  = sizeof(EbpfEventHdr) + hdr.file_start                       ;
+				std::string path = _s_mk_path({ static_cast<const char*>(data)+off , sz-off }) ;
 				switch (hdr.kind) {
 					case EBPF_PANIC : throw path ;
 					case EBPF_DST :
@@ -148,7 +152,7 @@ namespace EbpfDaemon {
 						ctx->dst_hdr.kind = EBPF_NONE ;
 				}
 			}
-			if (hdr.flags&EBPF_F_STOP) _to_wake_up.insert(ctx->start.tid) ;
+			if (hdr.flags&EBPF_F_STOP) _to_wake_up.insert(ctx->start.pid) ;
 			if ( !_to_wake_up.empty() && ring__avail_data_size(ring_buffer__ring(_ring_buf,0/*idx*/))<EBPF_RING_BUF_MARGIN ) { // restart stopped processes when queue level is low enough
 				for( pid_t pid : _to_wake_up )
 					if (pid>1/*defensive*/) ::kill( pid , SIGCONT ) ;

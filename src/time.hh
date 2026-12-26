@@ -307,9 +307,8 @@ namespace Time {
 		constexpr Delay  operator- (Ddate      ) const ;
 		//
 		constexpr bool avail_at( Pdate pd , Delay prec ) const {
-			Tick d1 = _date()        ;
-			Tick d2 = d1 + prec._val ;
-			return d1<=d2 && d2<pd._val ;                                                                 // take care of overflow
+			Tick d = _date() ;
+			return within1( d+prec._val , d , pd._val ) ;                                                 // take care of overflow
 		}
 		//
 		::string str( uint8_t prec=0 , bool in_day=false ) const { if (self<Never) return Date(New,_date()).str(prec,in_day) ; else return "Never" ; }

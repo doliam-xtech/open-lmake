@@ -39,10 +39,10 @@ namespace Re {
 		}() ;
 
 		static bool _is_alphanum(char c) {
-			if ( '0'<=c && c<='9' ) return true  ;
-			if ( 'a'<=c && c<='z' ) return true  ;
-			if ( 'A'<=c && c<='Z' ) return true  ;
-			/**/                    return false ;
+			if ( within(c,'0','9') ) return true  ;
+			if ( within(c,'a','z') ) return true  ;
+			if ( within(c,'A','Z') ) return true  ;
+			/**/                     return false ;
 		}
 		static Pattern _mk_pattern(::string const& s) {
 			Pattern res   { {{},Maybe} , {{},No} , {{},Maybe} } ;

@@ -90,7 +90,7 @@ template<class T> int64_t/*rc*/ _do_exit( void* ctx_ , ::optional<int64_t> rc
 
 template<bool At,int FlagArg> [[maybe_unused]] static ::pair<void* /*ctx*/,bool/*refresh*/> _entry_solve( Record& r , Fd proc_mem , uint64_t args[6] , bool /*emulate*/ , Comment c ) {
 	try {
-		Record::Solve( r , _path<At>(proc_mem,args+0) , _flag<FlagArg>(args,AT_SYMLINK_NOFOLLOW) , false/*read*/ , c ) ;
+		Record::Solve<true/*Send*/>( r , _path<At>(proc_mem,args+0) , _flag<FlagArg>(args,AT_SYMLINK_NOFOLLOW) , false/*read*/ , c ) ;
 	} catch (::string const&) {}
 	return {} ;
 }
@@ -505,7 +505,7 @@ template<bool Is32=false> static constexpr SyscallDescr::Tab _mk_syscall_descr_t
 	FILL_ENTRY( statfs64          , { _entry_solve     <false,FlagNever > , nullptr        ,  0 , SyscallConvention::Plain , Comment::statfs64          } ) ;
 	FILL_ENTRY( symlink           , { _entry_symlink   <false           > , _exit_sym_lnk  ,  1 , SyscallConvention::Plain , Comment::symlink           } ) ;
 	FILL_ENTRY( symlinkat         , { _entry_symlink   <true            > , _exit_sym_lnk  ,  2 , SyscallConvention::Plain , Comment::symlinkat         } ) ;
-	FILL_ENTRY( truncate          , { _entry_truncate                     , _exit_truncate ,  0 , SyscallConvention::Fd    , Comment::truncate          } ) ;
+	FILL_ENTRY( truncate          , { _entry_truncate                     , _exit_truncate ,  0 , SyscallConvention::Plain , Comment::truncate          } ) ;
 	FILL_ENTRY( umount            , { _entry_solve     <false,FlagNever > , nullptr        ,  0 , SyscallConvention::Plain , Comment::umount            } ) ;
 	FILL_ENTRY( umount2           , { _entry_solve     <false,FlagNever > , nullptr        ,  0 , SyscallConvention::Plain , Comment::umount2           } ) ;
 	FILL_ENTRY( unlink            , { _entry_unlink    <false,FlagNever > , _exit_unlnk    ,  0 , SyscallConvention::Plain , Comment::unlink            } ) ;

@@ -548,7 +548,7 @@ it will be transferred as a default value for rules, to the extent it is necessa
 </ul>
 <h1 id="installation"><a class="header" href="#installation">Installation</a></h1>
 <p>Open-lmake does not require to be installed.
-You can run it directly from the build dir.
+It can be run directly from the build dir.
 This is the simplest way unless you seek a system-wide installation.</p>
 <p>If running under Ubuntu and you have the necessary packages installed (that you can find by inspecting Makefile, the entry <code>DEBIAN_DEPS</code>),
 you can make a Debian package:</p>
@@ -598,10 +598,13 @@ The points to verify are:</p>
 <li>the ebpf filter may send a <code>SIGSTOP</code> signal to controlled processes, you may want to verify that it cannot stop any non-tracked process</li>
 <li>note that beyond sending signals, ebpf filters have basically no possbility to otherwise modify the system behavior</li>
 </ul>
+<p>Unless they are security specialist, the best option is probably to ask their favorite AI to do this audit.</p>
 <p>The ebpf daemon starts and ends automatically on demand.
-Because the start-up time is about a few seconds, it is only stoopped after a few minutes of inactivity.
+Because the start-up time is about a few seconds, it is only stopped after a few minutes of inactivity.
 The purpose is to ensure that there is no performance alteration at all when the host is busy at tasks totally unrelated to open-lmake.</p>
 <p>Alternatively, it is possible to start the daemon from systemctl. It must then be executed as <code>lmake_ebpfd</code>, without argument, so that it never stops.</p>
+<p>Upon installation of a new package, if it was motivated by an evolution of the ebpf daemon, it may be safer to kill it so as to ensure a fresh daemon:
+version protection only ensures open-lmake can discuss with current daemon, not that such daemon is up to date.</p>
 <h1 id="apparmor"><a class="header" href="#apparmor">AppArmor</a></h1>
 <p>AppArmor tuning is currently only known to be required on Ubuntu starting at 24.04.</p>
 <p>If open-lmake is installed with the Debian package, there is nothing to do.
@@ -2539,6 +2542,15 @@ So open-lmake reverts to letting the user deal with this question, using an opt-
 <p>This is because open-lmake cannot track accesses as reported files will have their mounted names rather than their real underlying names.</p>
 <p>Setting the <code>mount_chroot_ok</code> rule attribute allow both.
 Although separately such calls cannot be reliable, doing both in a sound way can restore consistency if names are transported to a chrooted environment through bind mounts.</p>
+<h3 id="end-of-job"><a class="header" href="#end-of-job">end of job</a></h3>
+<p>A job ends when its top-level process ends.</p>
+<p>At that time, remainging processes are killed when:</p>
+<ul>
+<li><code>kill_daemons</code> rule attribute is set</li>
+<li><code>autodep</code> is <code>ebpf</code></li>
+<li>a namespace was created, namely if any of <code>chroot</code>, <code>lmake_view</code>, <code>repo_view</code>, <code>repo_view</code> or <code>views</code> rule attributes are set</li>
+</ul>
+<p>In all other cases, it is the user responsibility to ensure no such process are left living as any modification to the repo made at that time could be missed to be a consequence of job execution.</p>
 <h3 id="being-a-target"><a class="header" href="#being-a-target">Being a target</a></h3>
 <p>A file may be a target from the begining of the job execution, or it may become a target during job execution.
 In the latter case, it is not a target until the point where it becomes one.
@@ -3126,6 +3138,9 @@ Not all methods are supported on all systems, though.</p>
 <tr><td><code>seccomp</code></td><td><code>ptrace</code></td></tr>
 </tbody></table>
 </div>
+<p>Which methods are supported is decided at open-lmake compile time, and this mapping is then derived accordingly.
+There is no fall-back when a job is executed : for example, if <code>ebpf</code> is supported but its daemon cannot start on the host that executes a job,
+the job fails with a message telling where to look at. In that case, another method (such as <code>ptrace</code>) must be explicitly asked.</p>
 <h2 id="spying-methods-based-on-libc-calls"><a class="header" href="#spying-methods-based-on-libc-calls">Spying methods based on <code>libc</code> calls</a></h2>
 <p>This consists in spying all calls the the <code>libc</code>.
 Several mechanisms are provided by <a href="https://man7.org/linux/man-pages/man8/ld.so.8.html"><code>ld.so</code></a> to do so.</p>
@@ -3156,11 +3171,24 @@ A special implementation has been devised to handle this case, but is too fragil
 <h2 id="spying-methods-based-on-system-calls"><a class="header" href="#spying-methods-based-on-system-calls">Spying methods based on system calls</a></h2>
 <h3 id="ebpf-experimental-1"><a class="header" href="#ebpf-experimental-1">ebpf (experimental)</a></h3>
 <p>The principle is to use the eBPF feature (extended BPF) of modern linux systems : small programs are attached to hooks in the kernel and report job accesses.</p>
-<p>Everything is captured in the kernel when the access occurs (the resolved path, the state of the file before it is modified, the traversed symbolic links),
+<p>Whenever possible, everything is captured in the kernel when the access occurs (the resolved path, the state of the file before it is modified, the traversed symbolic links),
+When this is not possible (a path going through a symbolic link, a file accessed through an overlay view, a renamed dir, some failed accesses),
+the process doing the access is stopped until the disk has been looked at, on a best effort basis : the other processes of the job keep running and <code>io_uring</code> operations cannot be stopped.
 so accesses are reliably known although they are processed asynchronously.
 Files that can be neither deps nor targets (the vast majority, such as those lying in <code>/usr</code>) are filtered out in the kernel, which makes this method fast.</p>
-<p>This is a non-intrusive approach : the job is not modified in any way and all accesses are seen, including those from statically linked programs and those done through <code>io_uring</code>.</p>
-<p>The major drawback is linked to security : installing a eBPF filter requires to be privileged, which implies the presence of a root daemon (<code>_bin/lmake_ebpfd</code>) that jobs connect to.
+<p>This is a mostly non-intrusive approach : the code of the job is not modified and all accesses are seen, including those from statically linked programs and those done through <code>io_uring</code>.
+However, job threads may be momentarily stopped (with <code>SIGSTOP</code>) and restarted (with <code>SIGCONT</code>) while some of their accesses are analyzed or when accesses are generated faster than they are processed.
+This is visible from the job :</p>
+<ul>
+<li>The whole process is stopped, not only the thread doing the access.</li>
+<li>The parent of a stopped process is notified (<code>SIGCHLD</code> and <code>waitpid</code> with <code>WUNTRACED</code>).
+Programs that stop themselves when their child is stopped (such as <code>script</code>, <code>su</code> or <code>sudo</code>) may freeze.</li>
+<li>A tracer (such as <code>gdb</code> or <code>strace</code>) sees these signals.</li>
+<li>A <code>SIGCONT</code> handler, if any, is called and some blocking system calls (such as <code>epoll_wait</code>) may return <code>EINTR</code>.</li>
+</ul>
+<p>There must be no mount-point within the repo or within a source dir unless it is itself declared as a source dir.
+Such mount points would be seen as extern and deps within it would not be reported.</p>
+<p>Another drawback is linked to security : installing a eBPF filter requires to be privileged, which implies the presence of a root daemon (<code>_bin/lmake_ebpfd</code>) that jobs connect to.
 At start-up, this daemon checks that the kernel hooks it relies on are operational, and refuses to run if they are not.</p>
 <h3 id="ptrace"><a class="header" href="#ptrace">ptrace</a></h3>
 <p>The principle is to use <a href="https://man7.org/linux/man-pages/man2/ptrace.2.html"><code>ptrace</code></a> (the system call used by the <code>strace</code> utility) to spy user code activity.</p>

@@ -7,11 +7,12 @@
 // /!\ plain C, fixed width types only : it must compile both as BPF (clang) and as C++
 //
 // principle :
-// - everything the consumer needs is captured in the kernel at access time : resolved path, file info before the access, traversed symlinks
-// - the consumer never looks at the disk nor at /proc to understand an access, so it may run late w.r.t. the job without consequences
-// - while a syscall (or an io_uring operation) executes, hooks emit capture events, the syscall is then closed by an End event which carries what is necessary to
-//   interpret the captures (syscall number, result, args)
-// - captures and their End event are associated through tid, End.seq is the unique increasing id of the syscall
+// - Whenver possible, everything the consumer needs is captured in the kernel at access time : resolved path, file info before the access, traversed symlinks
+// - userland rarely looks at the disk nor at /proc to understand an access, so it may generally run late w.r.t. the job without consequences (process is stopped otherwise)
+// - else (symlink seen while solving the path, unknown file state, overlay, renamed dir, failed exec) the event carries EBPF_F_STOP and the process doing the access is stopped
+//   until the consumer has looked at the disk and has restarted it (cf. DISK in ebpf.cc), except io_uring workers which cannot be stopped (best effort)
+// - while a syscall (or an io_uring operation) executes, hooks emit capture events
+// - threads are identified by their id in the top-level namespace so as to correctly associate related events (2-file syscalls emit 2 events)
 // - files that cannot be deps nor targets (not under the repo nor a source dir) are filtered out in the kernel
 
 #ifndef EBPF_EVENT_H
@@ -33,9 +34,12 @@ typedef uint16_t EbpfJobId      ;
 typedef uint16_t EbpfRootId     ;
 typedef uint16_t EbpfFlags      ;
 typedef uint8_t  EbpfMagicFlags ;
+typedef struct {
+	uint64_t val[2] ;
+} EbpfHash ;
 // END_OF_VERSIONING
 
-// EBPF_RING_BUF_SZ : comfortable : events are small as paths are relative to roots and uninteresting accesses are filtered out in the kernel
+// EBPF_RING_BUF_SZ : comfortable : events are generally small as paths are relative to roots and uninteresting accesses are filtered out in the kernel
 // /!\ this memory is allocated in the kernel for each running job
 #define EBPF_RING_BUF_SZ     (1<<20              ) // must be a power of 2 at least 4096
 #define EBPF_RING_BUF_MARGIN (EBPF_RING_BUF_SZ>>2) // stop jobs when available room is below margin, restart them available data is below margin
@@ -44,7 +48,7 @@ typedef uint8_t  EbpfMagicFlags ;
 #define EBPF_AT_REMOVEDIR        0x200
 #define EBPF_AT_SYMLINK_FOLLOW   0x400
 #define EBPF_AT_SYMLINK_NOFOLLOW 0x100
-#define EBPF_NAME_MAX             255
+#define EBPF_NAME_MAX            255
 #define EBPF_O_ACCMODE           000000003
 #define EBPF_O_CREAT             000000100
 #define EBPF_O_EXCL              000000200
@@ -63,11 +67,11 @@ typedef uint8_t  EbpfMagicFlags ;
 #endif
 #define EBPF_O_TMPFILE        (020000000|O_DIRECTORY)
 #define EBPF_PATH_MAX         4096
-#define EBPF_RENAME_EXCHANGE    0x2
-#define EBPF_RENAME_NOREPLACE   0x1
-#define EBPF_SIGCONT            18
-#define EBPF_SIGKILL             9
-#define EBPF_SIGSTOP            19
+#define EBPF_RENAME_EXCHANGE  0x2
+#define EBPF_RENAME_NOREPLACE 0x1
+#define EBPF_SIGCONT          18
+#define EBPF_SIGKILL           9
+#define EBPF_SIGSTOP          19
 #define EBPF_STATX_MODE         0x2u
 #define EBPF_STATX_SIZE       0x200u
 #define EBPF_STATX_TYPE         0x1u
@@ -76,7 +80,7 @@ typedef uint8_t  EbpfMagicFlags ;
 #define EBPF_S_IFLNK          0120000
 #define EBPF_S_IFREG          0100000
 #define EBPF_S_IXALL          0000111
-#define EBPF_X_OK             1          // access syscall family
+#define EBPF_X_OK             0000001    // access syscall family
 #define EBPF_X32_SYSCALL_BIT  0x40000000 // syscall is done with the x32 ABI
 
 #ifdef __cplusplus
@@ -118,7 +122,7 @@ typedef uint8_t  EbpfMagicFlags ;
 	static_assert( EBPF_S_IFREG         == S_IFREG                   ) ;
 	static_assert( EBPF_S_IXALL         == (S_IXUSR|S_IXGRP|S_IXOTH) ) ;
 	static_assert( EBPF_X_OK            == X_OK                      ) ;
-	#ifdef __X32_SYSCALL_BIT // only for x86
+	#ifdef __X32_SYSCALL_BIT                                             // only for x86
 		static_assert( EBPF_X32_SYSCALL_BIT == __X32_SYSCALL_BIT ) ;
 	#endif
 #else
@@ -229,22 +233,16 @@ typedef enum {
 
 // START_OF_VERSIONING EBPF
 typedef enum {
-	EBPF_ROOT_ID_UNKNOWN                    // not reported
-,	EBPF_ROOT_ID_EXTERN                     // .
-,	EBPF_ROOT_ID_SUPER                      // .
+	EBPF_ROOT_ID_NONE                                    // no root_id has been seen yet
+,	EBPF_ROOT_ID_NO_ACCESS                               // file is actually not accessed
+,	EBPF_ROOT_ID_UNKNOWN                                 // root_id cannot be determined
+,	EBPF_ROOT_ID_LOST                                    // an unknown mount point assumed to be extern
 ,	EBPF_ROOT_ID_ABS
-,	EBPF_ROOT_ID_REPO
-,	EBPF_ROOT_ID_SRC_DIR                    // >=EBPF_ROOT_ID_SRC_DIR means this represents a source dir or a view
+,	EBPF_ROOT_ID_TRACKED                                 // if >=TRACKED and <EXT, a tracked dir
+,	EBPF_ROOT_ID_EXT       = 1<<(sizeof(EbpfRootId)*8-1) // if >=EXT             , an untracked dir
 	// aliases
-,	EBPF_ROOT_ID_NONE   = EBPF_ROOT_ID_ABS  // only used as a marker in Task::last_lnk_root_id
-,	EBPF_ROOT_ID_REPORT = EBPF_ROOT_ID_ABS  // <EBPF_ROOT_ID_REPORT means access is only reported for 2-file accesses (to manage dir rename in userland)
-,	EBPF_ROOT_ID_PLAIN  = EBPF_ROOT_ID_REPO // >=EBPF_ROOT_ID_PLAIN means repo or a src dir or a view
+,	EBPF_ROOT_ID_REPORT = EBPF_ROOT_ID_ABS               // may report if >=REPORT
 } EbpfRootIdSpecial ;
-typedef struct {
-	EbpfRootId root_id    ;
-	bool       is_overlay ;                 // stop in case of access requiring file probe to list lowers
-	bool       has_sub    ;                 // if true<= there is a sub-root
-} EbpfRootInfo ;
 // END_OF_VERSIONING
 
 // START_OF_VERSIONING EBPF
@@ -254,12 +252,13 @@ typedef enum {
 } EbpfMagicFlag ;
 typedef struct {
 	EbpfJobId      job_id      ;
-	uint64_t       cookie[2]   ; // ensure register comes from process connected to daemon
+	EbpfHash       cookie      ;             // ensure register comes from process connected to daemon
 	EbpfMagicFlags magic_flags ;
 } EbpfMagicReqRegister ;
 typedef struct {
-	int          fd        ;
-	EbpfRootInfo root_info ;
+	int        fd         ;                  // must be maintained open in userland for the whole job to ensure dentry persistence
+	EbpfRootId root_id    ;
+	bool       is_overlay ;
 } EbpfMagicReqRoot ;
 typedef struct {
 	uint64_t magic ;                         // must contain EBPF_MAGIC_VAL for this request to be recognized
@@ -274,7 +273,7 @@ typedef struct {
 
 // START_OF_VERSIONING EBPF
 typedef enum {
-	EBPF_NONE
+	EBPF_NONE                  // 0 : may be used to stop
 	// process tracking
 ,	EBPF_JOB_START             // job has exited
 ,	EBPF_THREAD_START          // a thread has been created
@@ -285,8 +284,8 @@ typedef enum {
 ,	EBPF_PATH_RES              // a symlink traversed during path resolution
 ,	EBPF_DST                   // dest of 2-files accesses
 	// 1-file accesses
-,	EBPF_NOP                   // a syscall that does nothing : not reported
 ,	EBPF_EXEC
+,	EBPF_EXEC_READ             // read performed during exec (transformed into EBPF_READ when reported)
 ,	EBPF_READ
 ,	EBPF_READDIR
 ,	EBPF_UNLINK                // may also read
@@ -297,15 +296,14 @@ typedef enum {
 ,	EBPF_EXCHANGE
 	// aliases
 ,	EBPF_HAS_DATA = EBPF_PANIC // < EBPF_HAS_DATA means event has only hdr
-,	EBPF_SYSCALL  = EBPF_NOP   // >=EBPF_SYSCALL  means a syscall or io_uring request has been executed
+,	EBPF_SYSCALL  = EBPF_EXEC  // >=EBPF_SYSCALL  means a syscall or io_uring request has been executed
 ,	EBPF_2        = EBPF_LINK  // >=EBPF_2        means a syscall or io_uring request has 2 files
 } EbpfEventKind ;
 // END_OF_VERSIONING
 
 // START_OF_VERSIONING EBPF
 typedef enum {
-	EBPF_FILE_NONE    // no info          (not emitted)
-,	EBPF_FILE_UNKNOWN // file is not resolved
+	EBPF_FILE_UNKNOWN // file is not resolved
 ,	EBPF_FILE_NO_FILE // file is not regular nor sym link
 ,	EBPF_FILE_EXIST   // file is     regular or  sym link
 ,	EBPF_FILE_DIR     // file is a dir (only for rename)
@@ -340,8 +338,7 @@ typedef struct {
 } EbpfEventHdrKey ;
 typedef struct {
 	pid_t pid    ;                           // in current namespace
-	pid_t tid    ;                           // .
-	bool  kernel ;
+	bool  kernel ;                           // true if it is a kernel thread
 } EbpfEventHdrStart ;
 typedef struct {
 	uint64_t stamp_ns ;
@@ -349,12 +346,13 @@ typedef struct {
 	uint64_t mtime_ns ;                      // st_mtime*10^9+st_mtime_ns before access
 } EbpfEventHdrAccess ;
 typedef struct {
-	EbpfEventHdrKey key       ;
-	EbpfRootId      root_id   ;
-	EbpfFlags       flags     ;
-	uint8_t         kind      ;              // enum : EbpfKind
-	uint8_t         file_kind ;              // enum : EbpfFileKind
-	uint16_t        syscall   ;              // syscall number (15 bits is more than enough, msb means 32-bit), should be in access but layout would be less efficient
+	EbpfEventHdrKey key        ;
+	uint16_t        syscall    ;             // syscall number (15 bits is more than enough, msb means 32-bit), should be in access but layout would be less efficient
+	EbpfRootId      root_id    ;
+	uint16_t        file_start ;             // index at which to start reading data
+	EbpfFlags       flags      ;
+	uint8_t         kind       ;             // enum : EbpfKind
+	uint8_t         file_kind  ;             // enum : EbpfFileKind
 	union {
 		EbpfEventHdrStart  start    ;        // if kind==EBPF_START*
 		EbpfEventHdrAccess access   ;        // if kind>=EBPF_ACCESS
@@ -374,10 +372,13 @@ static inline bool _open_do_read  (int flags) { return !(flags&O_PATH     ) &&  
 static inline bool _open_do_write (int flags) { return !(flags&O_PATH     ) && (  (flags&O_TRUNC  ) || (flags&O_ACCMODE)!=O_RDONLY ) ; }
 
 typedef struct {
-	uint64_t       cookie[2]   ; // intialized to a random value at start of job by daemon
+	EbpfHash       hash        ; // intialized to a random value at start of job by daemon
+	struct dentry* dentry      ; // dentry of / for the job
 	EbpfMagicFlags magic_flags ;
-	int            ns_lvl      ; // namespace level of tracer to retrieve pid/tid
-	bool           is_overlay  ; // true if any root_tab entry has is_overlay
+	uint32_t       euid        ; // creds of tracer to detect privilege changes
+	uint32_t       egid        ; // .
+	int            ns_lvl      ; // namespace level of tracer to retrieve pid
+	bool           has_overlay ; // true if there are some overlays
 	bool           finalizing  ; // true if job is being finalized
 	bool           root_err    ; // true if an error occurred while inserting roots in root_tab
 	volatile bool  overflow    ; // true if ring buffer overflowed

@@ -177,8 +177,8 @@ namespace Hash {
 			char msb = sv[HexSz-2*i-2] ;
 			char lsb = sv[HexSz-2*i-1] ;
 			uint8_t b =
-				( '0'<=msb && msb<='9' ? msb-'0' : 'a'<=msb && msb<='f' ? 10+msb-'a' : throw cat("bad hex digit : ",msb) )<<4
-			|	( '0'<=lsb && lsb<='9' ? lsb-'0' : 'a'<=lsb && lsb<='f' ? 10+lsb-'a' : throw cat("bad hex digit : ",lsb) )
+				( within(msb,'0','9') ? msb-'0' : within(msb,'a','f') ? 10+msb-'a' : throw cat("bad hex digit : ",msb) )<<4
+			|	( within(lsb,'0','9') ? lsb-'0' : within(lsb,'a','f') ? 10+lsb-'a' : throw cat("bad hex digit : ",lsb) )
 			;
 			res._val <<= 8      ;
 			res._val |=  Val(b) ;
@@ -211,12 +211,12 @@ namespace Hash {
 		for( uint8_t i : iota(Base64Sz) ) {
 			char c = sv[Base64Sz-i-1] ;
 			res._val <<= 6 ;
-			if      ('A'<=c && c<='Z') res._val |= uint8_t(   c-'A') ;
-			else if ('a'<=c && c<='z') res._val |= uint8_t(26+c-'a') ;
-			else if ('0'<=c && c<='9') res._val |= uint8_t(52+c-'0') ;
-			else if (c=='-'          ) res._val |= uint8_t(62      ) ;
-			else if (c=='_'          ) res._val |= uint8_t(63      ) ;
-			else                       throw cat("bad base64 digit : ",c) ;
+			if      (within(c,'A','Z')) res._val |= uint8_t(   c-'A') ;
+			else if (within(c,'a','z')) res._val |= uint8_t(26+c-'a') ;
+			else if (within(c,'0','9')) res._val |= uint8_t(52+c-'0') ;
+			else if (c=='-'           ) res._val |= uint8_t(62      ) ;
+			else if (c=='_'           ) res._val |= uint8_t(63      ) ;
+			else                        throw cat("bad base64 digit : ",c) ;
 		}
 		return res ;
 	} //!         Sz       Sz

@@ -42,7 +42,7 @@ The full documentation is [here](https://doliam-xtech.github.io/open-lmake/).
 To install open-lmake under ubuntu 22.04 or ubuntu 24.04, you can use a pre-compiled package:
 
 ```
-sudo add-apt-repository ppa:cdouady/open-lmake
+sudo add-apt-repository ppa:doliam-xtech/open-lmake
 sudo apt update
 sudo apt install open-lmake
 ```

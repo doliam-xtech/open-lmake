@@ -217,12 +217,12 @@ namespace Engine {
 		//
 		// remove old targets
 		for( Target t : targets() ) {
-			SWEAR( t->match_ok() , t->match_gen,Rule::s_match_gen ) ; // cannot call t->set_buildable() from other ancillary threads, so set_buildable must have been called beforehand
-			//
+			// cannot call t->set_buildable() from other ancillary threads, so set_buildable has been called at submit time
+			// match may have been invalidated since then (e.g. lmark -f -l or lforget), but a file cannot become a source while a req is running, so t->buildable is still pertinent
 			bool          incremental = t.tflags[Tflag::Incremental] && (!t.tflags[Tflag::Target]||!no_incremental) ;
 			FileActionTag fat         = {}/*garbage*/                                                               ;
 			if      (  t->crc==Crc::None                            ) fat = FileActionTag::None           ;           // nothing to wash
-			else if (  t->is_src()                                  ) fat = FileActionTag::Src            ;           // dont touch sources, not even integrity check
+			else if (  t->is_src(false/*reliable*/)                 ) fat = FileActionTag::Src            ;           // dont touch sources, not even integrity check
 			else if ( +t->polluted       && t.tflags[Tflag::Target] ) fat = FileActionTag::UnlinkPolluted ;           // wash     polluted targets
 			else if ( +t->polluted       && !incremental            ) fat = FileActionTag::UnlinkPolluted ;           // wash     polluted non-incremental
 			else if (                       !incremental            ) fat = FileActionTag::Unlink         ;           // wash non-polluted non-incremental

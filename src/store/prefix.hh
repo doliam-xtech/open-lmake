@@ -277,7 +277,7 @@ namespace Store {
 			static Sz s_min_sz( Kind k , bool used , ChunkIdx chunk_sz ) {
 				ChunkIdx max_chunk_sz = _s_uncapped_max_chunk_sz(MaxSz,k,used) ;
 				SWEAR( max_chunk_sz>=chunk_sz , max_chunk_sz,chunk_sz ) ;
-				Sz min_sz = MaxSz - (max_chunk_sz-chunk_sz)*CharSizeOf/ItemSizeOf ; SWEAR( min_sz>=1 && min_sz<=MaxSz , min_sz,MaxSz ) ;
+				Sz min_sz = MaxSz - (max_chunk_sz-chunk_sz)*CharSizeOf/ItemSizeOf ; SWEAR( within(min_sz,1,MaxSz) , min_sz,MaxSz ) ;
 				if ( used && min_sz<MinUsedSz ) return MinUsedSz ;
 				else                            return min_sz    ;
 			}

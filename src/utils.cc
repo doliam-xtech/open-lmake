@@ -184,7 +184,7 @@ mode_t get_umask() {
 			//
 			s_umask = 0 ;
 			for( char c : substr_view( status , start , end-start ) ) {
-				throw_unless( c>='0' && c<'8' , "bad format in ",status_file ) ;
+				throw_unless( within(c,'0','7') , "bad format in ",status_file ) ;
 				s_umask = (s_umask<<3)+c-'0' ;
 			}
 		}
@@ -211,9 +211,9 @@ mode_t mod_from_str(::string const& s) {
 	if (s=="auto") return -1 ;
 	SWEAR( s[0]=='0' , s ) ;
 	mode_t res = 0 ;
-	{ char c = s[s.size()-3] ; SWEAR( '0'<=c && c<='7' , s ) ; res |= (c-'0')<<6 ; } // user
-	{ char c = s[s.size()-2] ; SWEAR( '0'<=c && c<='7' , s ) ; res |= (c-'0')<<3 ; } // group
-	{ char c = s[s.size()-1] ; SWEAR( '0'<=c && c<='7' , s ) ; res |= (c-'0')    ; } // other
+	{ char c = s[s.size()-3] ; SWEAR( within(c,'0','7') , s ) ; res |= (c-'0')<<6 ; } // user
+	{ char c = s[s.size()-2] ; SWEAR( within(c,'0','7') , s ) ; res |= (c-'0')<<3 ; } // group
+	{ char c = s[s.size()-1] ; SWEAR( within(c,'0','7') , s ) ; res |= (c-'0')    ; } // other
 	return res ;
 }
 
@@ -477,10 +477,10 @@ void SyncGuardReaddir::flush() {
 		case '^' : continue ;
 		case '_' : continue ;
 		default :
-			if ( c>='0' && c<='9' ) continue         ;
-			if ( c>='a' && c<='z' ) continue         ;
-			if ( c>='A' && c<='Z' ) continue         ;
-			/**/                    goto SingleQuote ;
+			if ( within(c,'0','9') ) continue         ;
+			if ( within(c,'a','z') ) continue         ;
+			if ( within(c,'A','Z') ) continue         ;
+			/**/                     goto SingleQuote ;
 	}
 	return ::string(s) ;                                          // simplest case : no quotes necessary
 SingleQuote :

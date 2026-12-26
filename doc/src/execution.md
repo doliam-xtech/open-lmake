@@ -106,6 +106,18 @@ This is because open-lmake cannot track accesses as reported files will have the
 Setting the `mount_chroot_ok` rule attribute allow both.
 Although separately such calls cannot be reliable, doing both in a sound way can restore consistency if names are transported to a chrooted environment through bind mounts.
 
+### end of job
+
+A job ends when its top-level process ends.
+
+At that time, remainging processes are killed when:
+
+- `kill_daemons` rule attribute is set
+- `autodep` is `ebpf`
+- a namespace was created, namely if any of `chroot`, `lmake_view`, `repo_view`, `repo_view` or `views` rule attributes are set
+
+In all other cases, it is the user responsibility to ensure no such process are left living as any modification to the repo made at that time could be missed to be a consequence of job execution.
+
 ### Being a target
 
 A file may be a target from the begining of the job execution, or it may become a target during job execution.

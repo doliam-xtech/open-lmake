@@ -120,7 +120,12 @@ extern "C" {
 	#endif
 }
 
-static thread_local bool _t_loop = false ; // prevent recursion within a thread
+enum class Disabled : uint8_t {
+	Loop                        // prevent recursion within a thread
+,	User
+} ;
+
+static thread_local BitMap<Disabled> _t_disabled ;
 
 // User program may have global variables whose cxtor/dxtor do accesses.
 // In that case, they may come before our own Audit is constructed if declared global (in the case of LD_PRELOAD).
@@ -317,9 +322,9 @@ static bool/*done*/ _do_magic_symlinkat( const char* target , int dfd , const ch
 	/**/                                                                      if (dfd       !=EBPF_MAGIC_FD ) return false ;
 	EbpfMagicReq const* req = reinterpret_cast<EbpfMagicReq const*>(target) ; if (req->magic!=EBPF_MAGIC_VAL) return false ;
 	//
-	switch (req->proc) { //!                                                 done
-		case EBPF_MAGIC_DISABLE : SWEAR(!_t_loop) ; _t_loop = true  ; return true ;
-		case EBPF_MAGIC_ENABLE  : SWEAR( _t_loop) ; _t_loop = false ; return true ;
+	switch (req->proc) { //!                                                                                    done
+		case EBPF_MAGIC_DISABLE : SWEAR(!_t_disabled[Disabled::User]) ; _t_disabled |=  Disabled::User ; return true ;
+		case EBPF_MAGIC_ENABLE  : SWEAR( _t_disabled[Disabled::User]) ; _t_disabled &= ~Disabled::User ; return true ;
 	DN}
 	return false/*done*/ ;
 }
@@ -353,8 +358,8 @@ static bool/*done*/ _do_magic_symlinkat( uint64_t args[6] ) {
 	#define EXE(  mode ) bool((mode )&S_IXUSR            )
 
 	struct SaveTloop {
-		SaveTloop () { SWEAR(!_t_loop) ; _t_loop = true  ; }
-		~SaveTloop() {                   _t_loop = false ; }
+		SaveTloop () { SWEAR(!_t_disabled[Disabled::Loop]) ; _t_disabled |=  Disabled::Loop ; }
+		~SaveTloop() {                                       _t_disabled &= ~Disabled::Loop ; }
 	} ;
 
 	// cwd is implicitly accessed by mostly all libcalls, so we have to ensure mutual exclusion as cwd could change between actual access and path resolution in audit
@@ -370,8 +375,8 @@ static bool/*done*/ _do_magic_symlinkat( uint64_t args[6] ) {
 		static decltype(::libcall)* orig = nullptr ;                                 \
 		if (!orig) orig = reinterpret_cast<decltype(::libcall)*>(get_orig(#libcall))
 	#define HDR(libcall,cond,args) \
-		ORIG(libcall) ;                                                                     \
-		if ( UNLIKELY(_t_loop) || !LIKELY(active()) || LIKELY(cond) ) return (*orig) args ; \
+		ORIG(libcall) ;                                                                    \
+		if ( UNLIKELY(+_t_disabled) || !LIKELY(active()) || (cond) ) return (*orig) args ; \
 		SaveTloop sav_t_loop ;
 	// do a first check to see if it is obvious that nothing needs to be done
 	#define HDR0(libcall,            args) HDR( libcall , false/*cond*/                                            , args )
@@ -414,10 +419,10 @@ static bool/*done*/ _do_magic_symlinkat( uint64_t args[6] ) {
 
 	// clone
 	// cf fork about why this wrapper is necessary
-	static int (*_clone_fn)(void*) ;                                                                                           // variable to hold actual function to call
+	static int (*_clone_fn)(void*) ;                                                         // variable to hold actual function to call
 	static int _call_clone_fn(void* arg) {
 		// /!\ dont touch errno here as we are not protected
-		SWEAR(!_t_loop) ;
+		SWEAR(!_t_disabled[Disabled::Loop]) ;
 		// contrarily to fork, clone does not proceed but calls a function and the lock must be released in both parent and child (we are the only thread here)
 		LockRecord::s_unlock() ;
 		return _clone_fn(arg) ;
@@ -431,26 +436,27 @@ static bool/*done*/ _do_magic_symlinkat( uint64_t args[6] ) {
 		/**/                 va_end  (args       ) ;
 		//
 		ORIG(clone) ;
-		if ( _t_loop || !active() || flags&CLONE_VM ) return (*orig)(fn,stack,flags,arg,parent_tid,tls,child_tid) ;            // if flags contains CLONE_VM, lock is not duplicated : nothing to do
+		if ( _t_disabled[Disabled::Loop] || !active() || flags&CLONE_VM )
+			return (*orig)(fn,stack,flags,arg,parent_tid,tls,child_tid) ;                    // if flags contains CLONE_VM, lock is not duplicated : nothing to do
 		NO_SERVER(clone) ;
-		LockRecord lock ;                                                                                                      // no need to set _t_loop as clone calls no other piggy-backed function
-		_clone_fn = fn ;                                                                                                       // Record::s_mutex is held, so there is no risk of clash
+		LockRecord lock ;                                                                    // no need to set _t_disabled[Disabled::Loop] as clone calls no other piggy-backed function
+		_clone_fn = fn ;                                                                     // Record::s_mutex is held, so there is no risk of clash
 		return (*orig)(_call_clone_fn,stack,flags,arg,parent_tid,tls,child_tid) ;
 	}
 	int __clone2( int (*fn)(void*) , void *stack , size_t stack_size , int flags , void *arg , ... ) {
 		// /!\ dont touch errno here as we are not protected
-		va_list args ;
-		va_start(args,arg) ;
-		pid_t* parent_tid = va_arg(args,pid_t*) ;
-		void * tls        = va_arg(args,void *) ;
-		pid_t* child_tid  = va_arg(args,pid_t*) ;
-		va_end(args) ;
+		va_list args       ; va_start(args,arg   ) ;
+		pid_t*  parent_tid = va_arg  (args,pid_t*) ;
+		void *  tls        = va_arg  (args,void *) ;
+		pid_t*  child_tid  = va_arg  (args,pid_t*) ;
+		/**/                 va_end  (args       ) ;
 		//
 		ORIG(__clone2) ;
-		if ( _t_loop || !active() || flags&CLONE_VM ) return (*orig)(fn,stack,stack_size,flags,arg,parent_tid,tls,child_tid) ; // cf corresponding comment in clone
+		if ( _t_disabled[Disabled::Loop] || !active() || flags&CLONE_VM )
+			return (*orig)(fn,stack,stack_size,flags,arg,parent_tid,tls,child_tid) ;         // cf corresponding comment in clone
 		NO_SERVER(__clone2) ;
-		LockRecord lock ;                                                                                                      // .
-		_clone_fn = fn ;                                                                                                       // .
+		LockRecord lock ;                                                                    // .
+		_clone_fn = fn ;                                                                     // .
 		return (*orig)(_call_clone_fn,stack,stack_size,flags,arg,parent_tid,tls,child_tid) ;
 	}
 
@@ -497,7 +503,7 @@ static bool/*done*/ _do_magic_symlinkat( uint64_t args[6] ) {
 	// execv*p cannot be simple as we do not know which file will be accessed
 	#define HDR_EXEC(Exec,libcall,no_follow,path,envp) \
 		ORIG(libcall) ;                                          \
-		SWEAR(!_t_loop) ;                                        \
+		SWEAR(!_t_disabled[Disabled::Loop]) ;                    \
 		if (active()) {                                          \
 			NO_SERVER(libcall) ;                                 \
 			SaveTloop sav_t_loop ;                               \
@@ -883,12 +889,12 @@ static bool/*done*/ _do_magic_symlinkat( uint64_t args[6] ) {
 			va_end(lst) ;
 		}
 		#ifdef __X32_SYSCALL_BIT
-			n &= ~__X32_SYSCALL_BIT ;                                                                           // we only look at char* args, so mode x32 has no impact
+			n &= ~__X32_SYSCALL_BIT ;                                                                                // we only look at char* args, so mode x32 has no impact
 		#endif
 		//
 		if ( n==SYS_symlinkat && _do_magic_symlinkat(args) ) return -EINVAL ;
 		//
-		SyscallDescr const& descr = n>=0&&n<SyscallDescr::NSyscalls ? SyscallDescr::s_tab[n] : NoSyscallDescr ; // protect against arbitrary invalid syscall numbers
+		SyscallDescr const& descr = within1(n,0,SyscallDescr::NSyscalls) ? SyscallDescr::s_tab[n] : NoSyscallDescr ; // protect against arbitrary invalid syscall numbers
 		HDR(
 			syscall
 		,	!descr || (descr.filter>=0&&Record::s_is_simple(reinterpret_cast<const char*>(args[descr.filter])))
@@ -904,9 +910,9 @@ static bool/*done*/ _do_magic_symlinkat( uint64_t args[6] ) {
 			} catch (::string const& msg) {
 				if (+msg) {
 					Fd::Stderr.write(cat("autodep error : ",msg,'\n')) ;
-					n = SYS_close ; args[0] = -1 ;                                                              // generate EINVAL
+					n = SYS_close ; args[0] = -1 ;                                                                   // generate EINVAL
 				} else {
-					n = -1 ;                                                                                    // generate ENOSYS
+					n = -1 ;                                                                                         // generate ENOSYS
 				}
 			}
 		} //!     vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
@@ -916,7 +922,7 @@ static bool/*done*/ _do_magic_symlinkat( uint64_t args[6] ) {
 			SWEAR( descr.exit , syscall ) ;
 			LockRecordAndErrno lock ;
 			//   vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
-			rc = descr.exit( ctx , auditor() , {}/*proc_mem*/ ,  rc ) ;                                         // we do not emulate, setting res and errno is only for magic readlink
+			rc = descr.exit( ctx , auditor() , {}/*proc_mem*/ ,  rc ) ;                                              // we do not emulate, setting res and errno is only for magic readlink
 			//   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 		}
 		return rc ;

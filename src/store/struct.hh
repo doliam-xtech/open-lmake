@@ -106,7 +106,7 @@ namespace Store {
 			Base::init( name , writable ) ;
 			if (Base::operator+()) return ;
 			throw_unless( writable , "cannot init read-only file ",name ) ;
-			Base::expand( _s_offset(1) , false/*thread_chk*/ ) ;                                          // 1 is the first used idx
+			Base::expand( _s_offset(1) , false/*thread_chk*/ ) ;                                                                       // 1 is the first used idx
 			new(&_struct_hdr()) StructHdr{::forward<A>(hdr_args)...} ;
 		}
 		bool operator+() const { return size()>1 ; }
@@ -153,10 +153,10 @@ namespace Store {
 			chk_thread() ;
 			Sz old_sz = size()      ;
 			Sz new_sz = old_sz + sz ;
-			swear( new_sz>=old_sz && new_sz<(size_t(1)<<NIdxBits) ,"index overflow on ",name) ;           // ensure no arithmetic overflow before checking capacity
+			swear( within1(new_sz,old_sz,size_t(1)<<NIdxBits) ,"index overflow on ",name ) ;                                           // ensure no arithmetic overflow before checking capacity
 			Base::expand(_s_offset(new_sz)) ;
-			fence() ;                                                                                     // update state when it is legal to do so
-			_size() = new_sz ;                                                                            // once allocation is done, no reason to maintain lock
+			fence() ;                                                                                                                  // update state when it is legal to do so
+			_size() = new_sz ;                                                                                                         // once allocation is done, no reason to maintain lock
 			Idx res { old_sz } ;
 			_emplace( res , ::forward<A>(args)... ) ;
 			_chk_sz( res , sz ) ;

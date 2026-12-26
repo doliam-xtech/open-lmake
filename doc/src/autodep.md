@@ -19,6 +19,9 @@ If asked method is not supported, it is mapped to the most similar supported one
 | `ld_audit`      | `ld_preload`  |
 | `seccomp`       | `ptrace`      |
 
+Which methods are supported is decided at open-lmake compile time, and this mapping is then derived accordingly.
+There is no fall-back when a job is executed : for example, if `ebpf` is supported but its daemon cannot start on the host that executes a job,
+the job fails with a message telling where to look at. In that case, another method (such as `ptrace`) must be explicitly asked.
 
 ## Spying methods based on `libc` calls
 
@@ -68,13 +71,25 @@ A special implementation has been devised to handle this case, but is too fragil
 
 The principle is to use the eBPF feature (extended BPF) of modern linux systems : small programs are attached to hooks in the kernel and report job accesses.
 
-Everything is captured in the kernel when the access occurs (the resolved path, the state of the file before it is modified, the traversed symbolic links),
+Whenever possible, everything is captured in the kernel when the access occurs (the resolved path, the state of the file before it is modified, the traversed symbolic links),
+When this is not possible (a path going through a symbolic link, a file accessed through an overlay view, a renamed dir, some failed accesses),
+the process doing the access is stopped until the disk has been looked at, on a best effort basis : the other processes of the job keep running and `io_uring` operations cannot be stopped.
 so accesses are reliably known although they are processed asynchronously.
 Files that can be neither deps nor targets (the vast majority, such as those lying in `/usr`) are filtered out in the kernel, which makes this method fast.
 
-This is a non-intrusive approach : the job is not modified in any way and all accesses are seen, including those from statically linked programs and those done through `io_uring`.
+This is a mostly non-intrusive approach : the code of the job is not modified and all accesses are seen, including those from statically linked programs and those done through `io_uring`.
+However, job threads may be momentarily stopped (with `SIGSTOP`) and restarted (with `SIGCONT`) while some of their accesses are analyzed or when accesses are generated faster than they are processed.
+This is visible from the job :
+- The whole process is stopped, not only the thread doing the access.
+- The parent of a stopped process is notified (`SIGCHLD` and `waitpid` with `WUNTRACED`).
+  Programs that stop themselves when their child is stopped (such as `script`, `su` or `sudo`) may freeze.
+- A tracer (such as `gdb` or `strace`) sees these signals.
+- A `SIGCONT` handler, if any, is called and some blocking system calls (such as `epoll_wait`) may return `EINTR`.
 
-The major drawback is linked to security : installing a eBPF filter requires to be privileged, which implies the presence of a root daemon (`_bin/lmake_ebpfd`) that jobs connect to.
+There must be no mount-point within the repo or within a source dir unless it is itself declared as a source dir.
+Such mount points would be seen as extern and deps within it would not be reported.
+
+Another drawback is linked to security : installing a eBPF filter requires to be privileged, which implies the presence of a root daemon (`_bin/lmake_ebpfd`) that jobs connect to.
 At start-up, this daemon checks that the kernel hooks it relies on are operational, and refuses to run if they are not.
 
 ### ptrace

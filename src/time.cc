@@ -73,7 +73,7 @@ namespace Time {
 					is_after     = true  ;
 				} break ;
 				default :
-					throw_unless( '0'<=c && c <='9' , "unrecognized char (",c,") : ",s ) ;
+					throw_unless( within(c,'0','9') , "unrecognized char (",c,") : ",s ) ;
 					/**/          val_mantissa = val_mantissa*10 + (c-'0') ;
 					if (dot_seen) val_exp++ ;
 					throw_unless( val_exp<=9 ,  "too many digits after dot : ",s ) ;
@@ -169,7 +169,7 @@ namespace Time {
 			if (*end=='.') {
 				end++ ;
 				uint64_t ns = 0 ;
-				for( uint32_t m=100'000'000 ; *end>='0'&&*end<='9' ; m/=10,end++ ) ns += (*end-'0')*m ;
+				for( uint32_t m=100'000'000 ; within(*end,'0','9') ; m/=10,end++ ) ns += (*end-'0')*m ;
 				_val += ns*TicksPerSecond/1'000'000'000 ;
 			}
 			switch (*end) {

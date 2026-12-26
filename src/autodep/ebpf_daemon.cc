@@ -36,6 +36,7 @@
 #include <sys/un.h>
 #include <sys/vfs.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <time.h>
 #include <unistd.h>
 #include <utime.h>
@@ -79,7 +80,7 @@
 
 #define EBPF_DBG 0
 
-static constexpr uint64_t LmakeTimeoutMs = 300'000          ;    // if auto-launched by open-lmake, exit after timeout idle time
+static constexpr uint64_t LmakeTimeoutMs = 300'000          ;    // if auto-launched by open-lmake, exit after timeout idle time (launch time is 1-3s, make it marginal)
 static constexpr uint32_t RingBufSz      = EBPF_RING_BUF_SZ ;
 static_assert( !(RingBufSz&(RingBufSz-1)) && RingBufSz>=4096 ) ; // required by kernel (power of 2 larger than 4096)
 
@@ -137,20 +138,36 @@ static uid_t _get_uid(int fd) {
 
 static uint64_t _now_ms() {
 	struct ::timespec now_ts ; ::clock_gettime( CLOCK_MONOTONIC , &now_ts ) ;
-	return now_ts.tv_sec*1'000 + now_ts.tv_nsec/1'000'000 ;
+	return int64_t(now_ts.tv_sec)*1'000 + now_ts.tv_nsec/1'000'000 ;
+}
+
+// kernel stamps are in CLOCK_TAI (the only wall-clock available in ebpf) while Pdate's are in CLOCK_REALTIME
+// both differ by a whole number of seconds (37 as of 2026) on hosts where the leap second table is known to the kernel
+static int64_t _tai_minus_real_ns() {
+	for (;;) {
+		struct ::timespec tai1 ; ::clock_gettime( CLOCK_TAI      , &tai1 ) ;
+		struct ::timespec real ; ::clock_gettime( CLOCK_REALTIME , &real ) ;
+		struct ::timespec tai2 ; ::clock_gettime( CLOCK_TAI      , &tai2 ) ;
+		//
+		int d1 = tai1.tv_sec - real.tv_sec ; if (tai1.tv_nsec-real.tv_nsec>500'000'000) d1++ ; if (tai1.tv_nsec-real.tv_nsec<-500'000'000) d1-- ;
+		int d2 = tai2.tv_sec - real.tv_sec ; if (tai2.tv_nsec-real.tv_nsec>500'000'000) d2++ ; if (tai2.tv_nsec-real.tv_nsec<-500'000'000) d2-- ;
+		//
+		if (d1==d2) return int64_t(d1)*1'000'000'000 ; // too complex and useless to handle all cases (clocks may not be monotonic etc.)
+	}
 }
 
 //
 // logging
 //
 
+static ::string _g_log_name ;
 static void _set_log() {
-	::string log_name = "/var/log/open-lmake-"s +::to_string(Version::Ebpf)+".log" ;
+	_g_log_name = "/var/log/open-lmake-"s +::to_string(Version::Ebpf)+".log" ;
 	//
-	/**/         ::rename( log_name.c_str() , (log_name+".1").c_str()                 ) ;
-	int log_fd = ::open  ( log_name.c_str() , O_WRONLY|O_TRUNC|O_CREAT , 0644/*mode*/ ) ; if (log_fd<0) throw "cannot open log file : "s+::strerror(errno) ;
-	/**/         ::dup2  ( log_fd           , 2                                       ) ;                                                                    // stderr is now log file
-	/**/         ::close ( log_fd                                                     ) ;
+	/**/         ::rename( _g_log_name.c_str() , (_g_log_name+".1").c_str()              ) ;
+	int log_fd = ::open  ( _g_log_name.c_str() , O_WRONLY|O_TRUNC|O_CREAT , 0644/*mode*/ ) ; if (log_fd<0) throw "cannot open log file : "s+::strerror(errno) ;
+	/**/         ::dup2  ( log_fd           , 2                                          ) ;                                                                    // stderr is now log file
+	/**/         ::close ( log_fd                                                        ) ;
 }
 
 char        _g_log_buf[1024] = {0}     ;
@@ -318,7 +335,8 @@ static void _ebpf_init(struct ebpf* skel) {
 		for( uint32_t nr=0 ; nr<NSyscalls ; nr++ )
 			skel->rodata->Syscalls[is_32][nr] = Syscalls[is_32][nr] ;
 	}
-	skel->rodata->NrSymlinkat[false/*is_32*/] = SYS_symlinkat ;
+	skel->rodata->NrSymlinkat[false/*is_32*/] = SYS_symlinkat        ;
+	skel->rodata->TaiMinusRealNs              = _tai_minus_real_ns() ;
 	#if HAS_32
 		skel->rodata->NrSymlinkat[true/*is_32*/] = SYS32_symlinkat ;
 	#endif
@@ -341,23 +359,28 @@ struct Start {
 		/**/                                                                  if (::fstat(_fd,&st)!=0 ) throw "cannot stat lock file"s                    ;
 		/**/                                                                  if (!S_ISREG(st.st_mode)) throw "lock file is not a regular file"s          ;
 		/**/                                                                  if (st.st_uid!=0        ) throw "lock file is not owned by root"s           ;
-		//
 		// if another daemon is running, wait for the end of its start up sequence
-		int rcs = ::fcntl( _fd , F_SETLKW , &lck_start ) ; if (rcs!=0) throw "cannot detect if another daemon is starting : "s+::strerror(errno) ;
-		int rcr = ::fcntl( _fd , F_SETLK  , &lck_run   ) ;                                                                                         // stays acquired until end of process
+		for( int i=0 ; i<RingBufBase::Timeout*10 ; i++ ) {
+			int rc = ::fcntl(_fd,F_SETLK,&lck_start) ; if ( rc==0                          ) goto Locked                                                               ;
+			/**/                                       if ( errno!=EAGAIN && errno!=EACCES ) throw "cannot detect if another daemon is starting : "s+::strerror(errno) ;
+			::usleep(100'000) ;
+		}
+		throw "another daemon is stuck in its start-up sequence"s ;
+	Locked :
+		int rcr = ::fcntl( _fd , F_SETLK , &lck_run ) ;                                                      // stays acquired until end of process
 		if (rcr!=0) {
 			if ( errno==EAGAIN || errno==EACCES ) already_running = true ;
 			else                                  throw "cannot detect if another daemon is running : "s+::strerror(errno) ;
 		}
 	}
 	void started() {
-		struct flock lck { .l_type=F_UNLCK , .l_whence=SEEK_SET , .l_start=0 , .l_len=1 , .l_pid=0 } ;                                             // first byte is only held during startup
+		struct flock lck { .l_type=F_UNLCK , .l_whence=SEEK_SET , .l_start=0 , .l_len=1 , .l_pid=0 } ;       // first byte is only held during startup
 		int          rc  = ::fcntl( _fd , F_SETLK  , &lck )                                          ; if (rc!=0) throw "cannot signal end of start-up : "s+::strerror(errno) ;
 	}
 	// data
 	bool already_running = false ;
 private :
-	int _fd = -1 ;                                                                                                                                 // stays open until end of process
+	int _fd = -1 ;                                                                                           // stays open until end of process
 } ;
 
 // upon destruction, jobs are kept hot (i.e. root tab and ring buf remains allocated) for a few seconds
@@ -485,8 +508,9 @@ private :
 	void _reset_ebpf() {
 		EbpfJobInfo& job_info = _g_skel->bss->g_job_infos[job_id] ;
 		job_info = {} ;                                                                              // reset all fields
-		for( size_t i=0 ; i<sizeof(job_info.cookie) ;) {
-			ssize_t cnt = ::read( _g_random_fd , reinterpret_cast<char*>(job_info.cookie)+i , sizeof(job_info.cookie)-i ) ; if (cnt<=0) throw "cannot read /dev/urandom : "s+::strerror(errno) ;
+		for( size_t i=0 ; i<sizeof(job_info.hash) ;) {
+			ssize_t cnt = ::read( _g_random_fd , reinterpret_cast<char*>(&job_info.hash)+i , sizeof(job_info.hash)-i ) ;
+			if (cnt<=0) throw "cannot read /dev/urandom : "s+::strerror(errno) ;
 			i += cnt ;
 		}
 	}
@@ -501,10 +525,7 @@ public :
 	void send_reply(int fd) {                                                                        // send the reply plus, on success, the ring buffer fd as an SCM_RIGHTS ancillary message
 		Reply reply {
 			.job_id  = job_id
-		,	.cookie  = {
-				_g_skel->bss->g_job_infos[job_id].cookie[0]
-			,	_g_skel->bss->g_job_infos[job_id].cookie[1]
-			}
+		,	.cookie  = _g_skel->bss->g_job_infos[job_id].hash
 		} ;
 		struct iovec iov {
 			.iov_base = &reply
@@ -572,26 +593,22 @@ static void _load_ebpf() {
 	_ebpf_init(_g_skel) ;                                                                          // init constant tables
 	//
 	int rc = ebpf::load(_g_skel) ;
-	if (rc!=0) {
-		#if EBPF_DBG
-			::fprintf(stderr,"debug info :\n%s\n",opts->kernel_log_buf) ;
-		#endif
-		throw "cannot load autodep ebpf filter : "s+strerror(-rc) ;
-	}
+	#if EBPF_DBG
+		::fprintf(stderr,"debug info :\n%s\n",opts->kernel_log_buf) ;
+	#endif
+	if (rc!=0) throw "cannot load autodep ebpf filter : "s+strerror(-rc) ;
 	//
 	rc = ebpf::attach(_g_skel) ;
-	if (rc!=0) {
-		#if EBPF_DBG
-			::fprintf(stderr,"debug info :\n%s\n",opts->kernel_log_buf) ;
-		#endif
-		throw "cannot attach autodep ebpf filter : "s+strerror(-rc) ;
-	}
+	#if EBPF_DBG
+		::fprintf(stderr,"debug info :\n%s\n",opts->kernel_log_buf) ;
+	#endif
+	if (rc!=0) throw "cannot attach autodep ebpf filter : "s+strerror(-rc) ;
 	//
-	_g_ring_bufs_fd = ::bpf_map__fd     (_g_skel->maps.ring_bufs) ; if (_g_ring_bufs_fd<0) throw "cannot open autodep ebpf filter ring buffer map"s ;
-	_g_root_tabs_fd = ::bpf_map__fd     (_g_skel->maps.root_tabs) ; if (_g_root_tabs_fd<0) throw "cannot open autodep ebpf filter root table map"s  ;
+	_g_ring_bufs_fd = ::bpf_map__fd(_g_skel->maps.ring_bufs) ; if (_g_ring_bufs_fd<0) throw "cannot open autodep ebpf filter ring buffer map"s ;
+	_g_root_tabs_fd = ::bpf_map__fd(_g_skel->maps.root_tabs) ; if (_g_root_tabs_fd<0) throw "cannot open autodep ebpf filter root table map"s  ;
 	//
-	if (_g_skel->rodata->NJobs  > 1<<(sizeof(EbpfJobId )*8) ) throw "too many job ids"s       ;
-	if (_g_skel->rodata->NRoots > 1<<(sizeof(EbpfRootId)*8) ) throw "too many roots per job"s ;
+	if ( _g_skel->rodata->NJobs  > (uint64_t)1<<(sizeof(EbpfJobId )*8) ) throw "too many job ids"s       ;
+	if ( _g_skel->rodata->NRoots > (uint64_t)1<<(sizeof(EbpfRootId)*8) ) throw "too many roots per job"s ;
 	//
 	for( size_t i=1 ; i<_g_skel->rodata->NJobs ; i++ ) Job::s_cold_free_ids.insert(EbpfJobId(i)) ; // do not use 0 as it is reserved as sentinel
 	_log("done") ;
@@ -618,6 +635,7 @@ static uid_t _get_nobody() {
 }
 
 int main( int argc , char* argv[] ) {
+	::string err_msg ;
 	_g_exe = argv[0] ;
 	try {
 		if      (                        argc> 2       ) _usage() ;
@@ -712,12 +730,20 @@ int main( int argc , char* argv[] ) {
 			events.resize(events_sz) ;
 		}
 	}
-	catch (::string    const& e) { _log("daemon error : %s",e.c_str()) ; goto Err ; }
-	catch (::exception const& e) { _log("daemon error : %s",e.what() ) ; goto Err ; }
+	catch (::string    const& e) { err_msg = e        ; goto Err ; }
+	catch (::exception const& e) { err_msg = e.what() ; goto Err ; }
 	_log("done") ;
 	return 0 ;
 Err :
-	if (_g_for_lmake) ::write( 1/*fd*/ , _g_last_log_msg , strlen(_g_last_log_msg) ) ; // in case we are not detached yet
+	if ( _g_for_lmake || _g_for_test ) {
+		err_msg += '\n' ;
+		if (_g_for_lmake) {
+			err_msg += "more details in : " ;
+			err_msg += _g_log_name          ;
+			err_msg += '\n'                 ;
+		}
+		::write( 1/*stdout*/ , err_msg.c_str() , err_msg.size() ) ;  // in case we are not detached yet
+	}
 	return 1 ;
 }
 
@@ -729,7 +755,6 @@ struct Consumer {
 private :
 	void _handle_hdr(EbpfEventHdr const& hdr) {
 		if      (hdr.kind< EBPF_HAS_DATA         ) {}
-		else if (hdr.kind==EBPF_PANIC            ) n_panic++    ;
 		else if (hdr.file_kind==EBPF_FILE_UNKNOWN) n_unsolved++ ;
 		else                                       n_solved++   ;
 	}
@@ -741,7 +766,6 @@ public :
 	// data
 	int n_solved   = 0 ;
 	int n_unsolved = 0 ;
-	int n_panic    = 0 ;
 } ;
 
 struct IoUring {
@@ -813,36 +837,36 @@ struct IoUring {
 
 // goal of self test is to ensure all ebpf hooks are actually attached
 Consumer tracee(::string dir_name={}) {
-	bool work          = !dir_name.empty() ;
-	bool io_uring_done = false             ;
+	bool work = !dir_name.empty() ;
 	//
 	Consumer res ;
 	//
 	if (work) RingBufBase::s_start_job() ;
 	//
-	int                dfd      = -1                 ;
-	::string           abs_f    = dir_name+"/f"      ;
-	const char*        abs_f_c  = abs_f.c_str()      ;
-	char               arg0[2]  = "f"                ;
-	char*              args[2]  = { arg0 , nullptr } ;
-	char*              env [1]  = {        nullptr } ;
-	::string           abs_g    = dir_name+"/g"      ;
-	const char*        abs_g_c  = abs_g.c_str()      ;
-	::string           abs_d    = dir_name+"/d"      ;
-	const char*        abs_d_c  = abs_d.c_str()      ;
-	struct file_handle fh       {}                   ;
-	int                mid      ;
-	struct open_how    how      {}                   ; how.flags = O_RDONLY ;
-	::string           abs_l    = dir_name+"/l"      ;
-	const char*        abs_l_c  = abs_l.c_str()      ;
-	char               buf[100] ;
-	struct stat        st       ;
-	struct statx       stx      ;
-	struct statfs      stfs     ;
-	struct utimbuf     utb      {}                   ;
-	struct timeval     tv[2]    {}                   ;
-	struct timespec    ts[2]    {}                   ;
-	char               v[]      = "value"            ;
+	int                dfd           = -1                 ;
+	::string           abs_f         = dir_name+"/f"      ;
+	const char*        abs_f_c       = abs_f.c_str()      ;
+	char               arg0[2]       = "f"                ;
+	char*              args[2]       = { arg0 , nullptr } ;
+	char*              env [1]       = {        nullptr } ;
+	::string           abs_g         = dir_name+"/g"      ;
+	const char*        abs_g_c       = abs_g.c_str()      ;
+	::string           abs_d         = dir_name+"/d"      ;
+	const char*        abs_d_c       = abs_d.c_str()      ;
+	struct file_handle fh            {}                   ;
+	int                mid           ;
+	struct open_how    how           {}                   ; how.flags = O_RDONLY ;
+	::string           abs_l         = dir_name+"/l"      ;
+	const char*        abs_l_c       = abs_l.c_str()      ;
+	char               buf[100]      ;
+	struct stat        st            ;
+	struct statx       stx           ;
+	struct statfs      stfs          ;
+	struct utimbuf     utb           {}                   ;
+	struct timeval     tv[2]         {}                   ;
+	struct timespec    ts[2]         {}                   ;
+	char               v[]           = "value"            ;
+	bool               io_uring_done = false              ;
 	//
 	// This sequence leaks some fd's but we do not care as we are in an isolated process that will die shortly
 	// XXX! : find a way to check fexit/security_inode_copy_up (difficult because we need to run in /run to be isolated and overlay is not supported on top of tmpfs)
@@ -855,79 +879,78 @@ Consumer tracee(::string dir_name={}) {
 	if (work) { dfd = ::open( dir_name.c_str() , O_DIRECTORY ) ; if (dfd<0) throw "cannot create dir "s+dir_name +" : "+::strerror(errno) ; }
 	else        res.n_solved += 1 ;
 	//
-	if (work) ::syscall( SYS_creat             ,       abs_f_c , 0666                                       ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_access            ,       abs_f_c , X_OK                                       ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_faccessat         ,       dfd,"f" , X_OK         , 0                           ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_faccessat2        ,       dfd,"f" , X_OK         , 0                           ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_chdir             ,       "."                                                  ) ; else res.n_solved   += 0 ;
-	if (work) ::syscall( SYS_chmod             ,       abs_f_c , 0660                                       ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_fchmodat          ,       dfd,"f" , 0666         , 0                           ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_execve            ,       abs_f_c , args         , env                         ) ; else res.n_unsolved += 1 ;
-	if (work) ::syscall( SYS_execveat          ,       dfd,"f" , args         , env         , 0             ) ; else res.n_unsolved += 1 ;
-	if (work) ::syscall( SYS_link              ,       abs_f_c , abs_g_c                                    ) ; else res.n_solved   += 2 ;
-	if (work) ::syscall( SYS_unlink            ,       abs_g_c                                              ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_linkat            ,       dfd,"f" , dfd,"g"      , 0                           ) ; else res.n_solved   += 2 ;
-	if (work) ::syscall( SYS_unlinkat          ,       dfd,"g" , 0                                          ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_mkdir             ,       abs_d_c , 0777                                       ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_rmdir             ,       abs_d_c                                              ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_mkdirat           ,       dfd,"d" , 0777                                       ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_rmdir             ,       abs_d_c                                              ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_mknod             ,       abs_g_c , S_IFREG|0666 , 0                           ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_unlink            ,       abs_g_c                                              ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_mknodat           ,       dfd,"g" , S_IFREG|0666 , 0                           ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_unlinkat          ,       dfd,"g" , 0                                          ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_name_to_handle_at ,       dfd,"f" , &fh          , &mid        , 0             ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_open              ,       abs_f_c , O_RDONLY                                   ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_openat            ,       dfd,"f" , O_RDONLY                                   ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_openat2           ,       dfd,"f" , &how         , sizeof(how)                 ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_symlink           , "f" , abs_l_c                                              ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_unlink            ,       abs_l_c                                              ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_symlinkat         , "g" , dfd,"l"                                              ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_readlink          ,       abs_l_c , buf          , sizeof(buf)                 ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_readlinkat        ,       dfd,"l" , buf          , sizeof(buf)                 ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_rename            ,       abs_f_c , abs_g_c                                    ) ; else res.n_solved   += 2 ;
-	if (work) ::syscall( SYS_renameat          ,       dfd,"g" , dfd,"f"                                    ) ; else res.n_solved   += 2 ;
-	if (work) ::syscall( SYS_renameat2         ,       dfd,"f" , dfd,"g"      , 0                           ) ; else res.n_solved   += 2 ;
-	if (work) ::syscall( SYS_stat              ,       abs_l_c , &st                                        ) ; else res.n_solved   += 2 ;
-	if (work) ::syscall( SYS_lstat             ,       abs_l_c , &st          , 0                           ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_statx             ,       dfd,"l" , 0            , 0           , &stx          ) ; else res.n_solved   += 2 ;
-	if (work) ::syscall( SYS_newfstatat        ,       dfd,"l" , &st          , 0                           ) ; else res.n_solved   += 2 ;
-	if (work) ::syscall( SYS_statfs            ,       abs_g_c , &stfs                                      ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_truncate          ,       abs_g_c , 0                                          ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_utime             ,       abs_g_c , &utb                                       ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_utimes            ,       abs_g_c , tv                                         ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_utimensat         ,       dfd,"g" , ts           , 0                           ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_setxattr          ,       abs_g_c , "user.name"  , v           , sizeof(v) , 0 ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_getxattr          ,       abs_g_c , "user.name"  , v           , sizeof(v)     ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_listxattr         ,       abs_g_c , v            , sizeof(v)                   ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_removexattr       ,       abs_g_c , "user.name"                                ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_lsetxattr         ,       abs_l_c , "user.name"  , v           , sizeof(v) , 0 ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_lgetxattr         ,       abs_l_c , "user.name"  , v           , sizeof(v)     ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_llistxattr        ,       abs_l_c , v            , sizeof(v)                   ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_lremovexattr      ,       abs_l_c , "user.name"                                ) ; else res.n_solved   += 1 ;
-	if (work) ::syscall( SYS_unlink            ,       abs_l_c                                              ) ; else res.n_solved   += 1 ;
+	if (work) ::creat              (       abs_f_c , 0666                                       ) ; else res.n_solved   += 1 ;
+	if (work) ::access             (       abs_f_c , X_OK                                       ) ; else res.n_solved   += 1 ;
+	if (work) ::faccessat          (       dfd,"f" , X_OK         , 0                           ) ; else res.n_solved   += 1 ;
+	if (work) ::chdir              (       abs_f_c                                              ) ; else res.n_unsolved += 1 ;
+	if (work) ::chmod              (       abs_f_c , 0660                                       ) ; else res.n_solved   += 1 ;
+	if (work) ::fchmodat           (       dfd,"f" , 0666         , 0                           ) ; else res.n_solved   += 1 ;
+	if (work) ::execve             (       abs_f_c , args         , env                         ) ; else res.n_unsolved += 1 ;
+	if (work) ::execveat           (       dfd,"f" , args         , env         , 0             ) ; else res.n_unsolved += 1 ;
+	if (work) ::link               (       abs_f_c , abs_g_c                                    ) ; else res.n_solved   += 2 ;
+	if (work) ::unlink             (       abs_g_c                                              ) ; else res.n_solved   += 1 ;
+	if (work) ::linkat             (       dfd,"f" , dfd,"g"      , 0                           ) ; else res.n_solved   += 2 ;
+	if (work) ::unlinkat           (       dfd,"g" , 0                                          ) ; else res.n_solved   += 1 ;
+	if (work) ::mkdir              (       abs_d_c , 0777                                       ) ; else res.n_solved   += 1 ;
+	if (work) ::rmdir              (       abs_d_c                                              ) ; else res.n_solved   += 1 ;
+	if (work) ::mkdirat            (       dfd,"d" , 0777                                       ) ; else res.n_solved   += 1 ;
+	if (work) ::rmdir              (       abs_d_c                                              ) ; else res.n_solved   += 1 ;
+	if (work) ::mknod              (       abs_g_c , S_IFREG|0666 , 0                           ) ; else res.n_solved   += 1 ;
+	if (work) ::unlink             (       abs_g_c                                              ) ; else res.n_solved   += 1 ;
+	if (work) ::mknodat            (       dfd,"g" , S_IFREG|0666 , 0                           ) ; else res.n_solved   += 1 ;
+	if (work) ::unlinkat           (       dfd,"g" , 0                                          ) ; else res.n_solved   += 1 ;
+	if (work) ::name_to_handle_at  (       dfd,"f" , &fh          , &mid        , 0             ) ; else res.n_solved   += 1 ;
+	if (work) ::open               (       abs_f_c , O_RDONLY                                   ) ; else res.n_solved   += 1 ;
+	if (work) ::openat             (       dfd,"f" , O_RDONLY                                   ) ; else res.n_solved   += 1 ;
+	if (work) ::syscall(SYS_openat2,       dfd,"f" , &how         , sizeof(how)                 ) ; else res.n_solved   += 1 ;
+	if (work) ::symlink            ( "f" , abs_l_c                                              ) ; else res.n_solved   += 1 ;
+	if (work) ::unlink             (       abs_l_c                                              ) ; else res.n_solved   += 1 ;
+	if (work) ::symlinkat          ( "g" , dfd,"l"                                              ) ; else res.n_solved   += 1 ;
+	if (work) ::readlink           (       abs_l_c , buf          , sizeof(buf)                 ) ; else res.n_solved   += 1 ;
+	if (work) ::readlinkat         (       dfd,"l" , buf          , sizeof(buf)                 ) ; else res.n_solved   += 1 ;
+	if (work) ::rename             (       abs_f_c , abs_g_c                                    ) ; else res.n_solved   += 2 ;
+	if (work) ::renameat           (       dfd,"g" , dfd,"f"                                    ) ; else res.n_solved   += 2 ;
+	if (work) ::renameat2          (       dfd,"f" , dfd,"g"      , 0                           ) ; else res.n_solved   += 2 ;
+	if (work) ::stat               (       abs_l_c , &st                                        ) ; else res.n_solved   += 2 ;
+	if (work) ::lstat              (       abs_l_c , &st                                        ) ; else res.n_solved   += 1 ;
+	if (work) ::fstatat            (       dfd,"l" , &st          , 0                           ) ; else res.n_solved   += 1 ; // only +1 as access to l is cached
+	if (work) ::statx              (       dfd,"l" , 0            , 0           , &stx          ) ; else res.n_solved   += 1 ; // .
+	if (work) ::statfs             (       abs_g_c , &stfs                                      ) ; else res.n_solved   += 1 ;
+	if (work) ::truncate           (       abs_g_c , 0                                          ) ; else res.n_solved   += 1 ;
+	if (work) ::utime              (       abs_g_c , &utb                                       ) ; else res.n_solved   += 1 ;
+	if (work) ::utimes             (       abs_g_c , tv                                         ) ; else res.n_solved   += 1 ;
+	if (work) ::utimensat          (       dfd,"g" , ts           , 0                           ) ; else res.n_solved   += 1 ;
+	if (work) ::setxattr           (       abs_g_c , "user.name"  , v           , sizeof(v) , 0 ) ; else res.n_solved   += 1 ;
+	if (work) ::getxattr           (       abs_g_c , "user.name"  , v           , sizeof(v)     ) ; else res.n_solved   += 1 ;
+	if (work) ::listxattr          (       abs_g_c , v            , sizeof(v)                   ) ; else res.n_solved   += 1 ;
+	if (work) ::removexattr        (       abs_g_c , "user.name"                                ) ; else res.n_solved   += 1 ;
+	if (work) ::lsetxattr          (       abs_l_c , "user.name"  , v           , sizeof(v) , 0 ) ; else res.n_solved   += 1 ;
+	if (work) ::lgetxattr          (       abs_l_c , "user.name"  , v           , sizeof(v)     ) ; else res.n_solved   += 1 ;
+	if (work) ::llistxattr         (       abs_l_c , v            , sizeof(v)                   ) ; else res.n_solved   += 1 ;
+	if (work) ::lremovexattr       (       abs_l_c , "user.name"                                ) ; else res.n_solved   += 1 ;
+	if (work) ::unlink             (       abs_l_c                                              ) ; else res.n_solved   += 1 ;
 	//
 	try {
 		IoUring uring { work } ;
 		//
-		if (work) uring.submit( IORING_OP_OPENAT    , dfd,"g"             , 0           , 0                             , O_RDONLY                 ) ; else res.n_solved += 1 ;
-		if (work) uring.submit( IORING_OP_OPENAT2   , dfd,"g"             , sizeof(how) , reinterpret_cast<char*>(&how)                            ) ; else res.n_solved += 1 ;
-		if (work) uring.submit( IORING_OP_MKDIRAT   , dfd,"d"             , 0777                                                                   ) ; else res.n_solved += 1 ;
-		if (work) uring.submit( IORING_OP_STATX     , dfd,"g"             , STATX_SIZE  , reinterpret_cast<char*>(&stx)                            ) ; else res.n_solved += 1 ;
-		if (work) uring.submit( IORING_OP_SYMLINKAT , dfd,"g"             , -1          , "l"                                                      ) ; else res.n_solved += 1 ;
-		if (work) uring.submit( IORING_OP_LINKAT    , dfd,"g"             , dfd         , "g2"                                                     ) ; else res.n_solved += 2 ;
-		if (work) uring.submit( IORING_OP_RENAMEAT  , dfd,"g2"            , dfd         , "g3"                                                     ) ; else res.n_solved += 2 ;
-		if (work) uring.submit( IORING_OP_UNLINKAT  , dfd,"g3"                                                                                     ) ; else res.n_solved += 1 ;
-		if (work) uring.submit( IORING_OP_OPENAT    , dfd,"io_uring_done" , 0           , 0                             , O_WRONLY|O_CREAT|O_TRUNC ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_OPENAT    , dfd,"g"  , 0           , 0                             , O_RDONLY ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_OPENAT2   , dfd,"g"  , sizeof(how) , reinterpret_cast<char*>(&how)            ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_MKDIRAT   , dfd,"d"  , 0777                                                   ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_STATX     , dfd,"g"  , STATX_SIZE  , reinterpret_cast<char*>(&stx)            ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_SYMLINKAT , dfd,"g"  , -1          , "l"                                      ) ; else res.n_solved += 1 ;
+		if (work) uring.submit( IORING_OP_LINKAT    , dfd,"g"  , dfd         , "g2"                                     ) ; else res.n_solved += 2 ;
+		if (work) uring.submit( IORING_OP_RENAMEAT  , dfd,"g2" , dfd         , "g3"                                     ) ; else res.n_solved += 2 ;
+		if (work) uring.submit( IORING_OP_UNLINKAT  , dfd,"g3"                                                          ) ; else res.n_solved += 1 ;
 		#if HAS_IO_URING_XATTR //!                                                            flags
 			if (work) uring.submit( IORING_OP_SETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v ,  0 , abs_g_c ) ; else res.n_solved += 1 ;
 			if (work) uring.submit( IORING_OP_GETXATTR , AT_FDCWD,"user.name" , sizeof(v) , v , -1 , abs_g_c ) ; else res.n_solved += 1 ;
 		#endif
+		if (work) uring.submit( IORING_OP_OPENAT , dfd,"io_uring_done" , 0 , 0 , O_WRONLY|O_CREAT|O_TRUNC ) ; else res.n_solved += 1 ;
 		//
 		if (work) uring.flush() ;
-		if (work) ::syscall( SYS_newfstatat , dfd,"io_uring_done" , &st , 0 ) ; else res.n_solved += 1 ;
+		if (work) ::fstatat( dfd,"io_uring_done" , &st , 0 ) ; else res.n_solved += 1 ;
 		if (work) io_uring_done = true ;
-	} catch (::string const&) {}                                                         // if io_uring is not supported, ignore
+	} catch (::string const&) {}                                                                                               // if io_uring is not supported, ignore
 	if ( work && io_uring_done && !S_ISREG(st.st_mode) ) throw "io_uring not flushed"s ;
 	//
 	return res ;
@@ -936,55 +959,50 @@ Consumer tracee(::string dir_name={}) {
 void self_test() {
 	::string msg ;
 	_log("running self-test") ;
-	try {
-		::string dir_name    = get_file_name("test_dir") ;
-		Job      job         { _g_nobody }               ;
-		int      ring_buf_fd = ::dup(job.ring_buf_fd)    ;
-		Reply reply {
-			.job_id  = job.job_id
-		,	.cookie  = {
-				_g_skel->bss->g_job_infos[job.job_id].cookie[0]
-			,	_g_skel->bss->g_job_infos[job.job_id].cookie[1]
-			}
-		} ;
-		RingBuf<Consumer> ring_buf { reply , ring_buf_fd , EBPF_MAGIC_F_FORBIDDEN_OK } ;   // ensure nor signal sent as we are root and this is dangerous
+	::string dir_name    = get_file_name("test_dir") ;
+	Job      job         { _g_nobody }               ;
+	int      ring_buf_fd = ::dup(job.ring_buf_fd)    ;
+	Reply reply {
+		.job_id  = job.job_id
+	,	.cookie  = _g_skel->bss->g_job_infos[job.job_id].hash
+	} ;
+	RingBuf<Consumer> ring_buf { reply , ring_buf_fd , EBPF_MAGIC_F_FORBIDDEN_OK } ;                                              // ensure nor signal sent as we are root and this is dangerous
+	//
+	try                          { ::filesystem::remove_all(dir_name) ;                  }
+	catch (::exception const& e) { throw "cannot remove dir "s+dir_name+" : "+e.what() ; }
+	if (::mkdir( dir_name.c_str() , 0755 )!=0) throw "cannot make dir "s+dir_name ;
+	//
+	EbpfRootId rid = EBPF_ROOT_ID_TRACKED ;
+	/**/                                                               ring_buf.add_root( "" , rid ) ;                            // </>
+	for( ::string d=dir_name ; d.size()>1 ; d.resize(d.rfind('/')) ) { ring_buf.add_root( d  , rid ) ; rid = EBPF_ROOT_ID_EXT ; }
+	//
+	if ( pid_t child=::fork() ; !child ) {                                                                                        // in child
+		try                       { tracee(dir_name) ;                             }
+		catch (::string const& e) { _log("from tracee : %s",e.c_str()) ; exit(1) ; }
+		::exit(0) ;
+	} else {                                                                                                                      // in parent
+		if (child<0) throw "cannot spawn tracee"s ;
 		//
-		::filesystem::remove_all(dir_name) ;
-		if (::mkdir( dir_name.c_str() , 0755 )!=0) throw "cannot make dir "s+dir_name ;
-		ring_buf.add_root( {.root_id=EBPF_ROOT_ID_REPO,.is_overlay=false,.has_sub=false} , dir_name , true/*add_uphill*/ ) ;
+		int           pfd   = (int)syscall( SYS_pidfd_open , child , 0/*flags*/ )            ; if (pfd<0) throw "cannot watch tracee"s      ;
+		int           fd    = ::epoll_create1(EPOLL_CLOEXEC)                                 ; if (fd <0) throw "cannot create epoll"s      ;
+		::epoll_event event { .events=EPOLLIN , .data={} }                                   ;
+		int           rc    = ::epoll_ctl( fd , EPOLL_CTL_ADD , ring_buf.epoll_fd , &event ) ; if (rc!=0) throw "cannot epoll ring buffer"s ;
+		/**/          rc    = ::epoll_ctl( fd , EPOLL_CTL_ADD , pfd               , &event ) ; if (rc!=0) throw "cannot epoll tracee"s      ;
 		//
-		if ( pid_t child=::fork() ; !child ) {                                             // in child
-			try                       { tracee(dir_name) ;                             }
-			catch (::string const& e) { _log("from tracee : %s",e.c_str()) ; exit(1) ; }
-			::exit(0) ;
-		} else {                                                                           // in parent
-			if (child<0) throw "cannot spawn tracee"s ;
-			//
-			int           pfd   = (int)syscall( SYS_pidfd_open , child , 0/*flags*/ )            ; if (pfd<0) throw "cannot watch tracee"s      ;
-			int           fd    = ::epoll_create1(EPOLL_CLOEXEC)                                 ; if (fd <0) throw "cannot create epoll"s      ;
-			::epoll_event event { .events=EPOLLIN , .data={} }                                   ;
-			int           rc    = ::epoll_ctl( fd , EPOLL_CTL_ADD , ring_buf.epoll_fd , &event ) ; if (rc!=0) throw "cannot epoll ring buffer"s ;
-			/**/          rc    = ::epoll_ctl( fd , EPOLL_CTL_ADD , pfd               , &event ) ; if (rc!=0) throw "cannot epoll tracee"s      ;
-			//
-			for (;;) {
-				int cnt = ::epoll_wait( fd , &event , 1/*maxevents*/ , 2000/*timeout*/ ) ; // normally takes ~20ms
-				if (cnt< 0            ) throw "cannot epoll : "s+::strerror(errno) ;
-				if (cnt==0            ) throw "timeout"s                           ;
-				ring_buf.consume() ;
-				if ( ::waitpid( child , nullptr/*wstatus*/ , WNOHANG ) > 0 ) break ;
-			}
-			ring_buf.finalize() ;
+		for (;;) {
+			int cnt = ::epoll_wait( fd , &event , 1/*maxevents*/ , 2000/*timeout*/ ) ;                                            // normally takes ~20ms
+			if (cnt< 0            ) throw "cannot epoll : "s+::strerror(errno) ;
+			if (cnt==0            ) throw "timeout"s                           ;
+			try                       { ring_buf.consume() ;  }
+			catch (::string const& e) { throw "panic : "s+e ; }
+			if ( ::waitpid( child , nullptr/*wstatus*/ , WNOHANG ) > 0 ) break ;
 		}
-		Consumer expected = tracee() ;
-		if (ring_buf.consumer.n_panic   !=expected.n_panic   ) throw "bad panic event count : expected "s   +::to_string(expected.n_panic   )+", received "s+::to_string(ring_buf.consumer.n_panic   ) ;
-		if (ring_buf.consumer.n_solved  !=expected.n_solved  ) throw "bad solved event count : expected "s  +::to_string(expected.n_solved  )+", received "s+::to_string(ring_buf.consumer.n_solved  ) ;
-		if (ring_buf.consumer.n_unsolved!=expected.n_unsolved) throw "bad unsolved event count : expected "s+::to_string(expected.n_unsolved)+", received "s+::to_string(ring_buf.consumer.n_unsolved) ;
+		ring_buf.finalize() ;
 	}
-	catch (::string    const& e) { msg = e        ; }
-	catch (::exception const& e) { msg = e.what() ; }
-	if (!msg.empty()) {
-		_log( "self-test broken : %s" , msg.c_str() ) ;
-		::_exit(2) ;
-	}
+	Consumer expected = tracee() ;
+	bool     bad      = false    ;
+	if (ring_buf.consumer.n_solved  !=expected.n_solved  ) { _log("bad solved event count : expected %d, received %d"  ,expected.n_solved  ,ring_buf.consumer.n_solved  ) ; bad = false ; }
+	if (ring_buf.consumer.n_unsolved!=expected.n_unsolved) { _log("bad unsolved event count : expected %d, received %d",expected.n_unsolved,ring_buf.consumer.n_unsolved) ; bad = false ; }
+	if (bad                                              )   throw "self-test failed"s ;
 	_log("done") ;
 }

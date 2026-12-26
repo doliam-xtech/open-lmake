@@ -47,8 +47,8 @@ namespace JobSupport {
 	}
 
 	struct AutodepSilent {
-		AutodepSilent () : sav_en{get_enable()} { set_enable(false) ; }
-		~AutodepSilent()                        { set_enable(true ) ; }
+		AutodepSilent () : sav_en{get_enable()} { set_enable(false ) ; }
+		~AutodepSilent()                        { set_enable(sav_en) ; }
 		bool sav_en ;
 	} ;
 
@@ -58,6 +58,7 @@ namespace JobSupport {
 		// cxtors & co
 		LockedRecord() {
 			if (!s_record) s_record = new Record{New} ;
+			else           s_record->chdir()          ; // cwd is cached and nobody tells us when job changes it, refresh it
 		}
 		// accesses
 		Record& operator* () { return *s_record ; }

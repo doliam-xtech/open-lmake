@@ -50,8 +50,8 @@ namespace EnumHelper {
 		if (Snake) {
 			bool first = true ;
 			for( char c : EnumValNameView<V> )
-				if      ( first            ) first = false ;
-				else if ( 'A'<=c && c<='Z' ) res++ ;         // snake case prepends a _ before each upper case, except first
+				if      ( first             ) first = false ;
+				else if ( within(c,'A','Z') ) res++ ;         // snake case prepends a _ before each upper case, except first
 		}
 		return res ;
 	}() ;
@@ -60,8 +60,8 @@ namespace EnumHelper {
 		::array<char,EnumValNameSz<V,Snake>> res ;
 		size_t                               j   = 0 ;
 		for( char c : EnumValNameView<V> )
-			if ( Snake && 'A'<=c && c<='Z' ) { { if (j!=0) res[j++] = '_' ; } res[j++] = c+'a'-'A' ; }
-			else                                                              res[j++] = c         ;
+			if ( Snake && within(c,'A','Z') ) { { if (j!=0) res[j++] = '_' ; } res[j++] = c+'a'-'A' ; }
+			else                                                               res[j++] = c         ;
 		return res ;
 	}() ;
 

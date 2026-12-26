@@ -88,7 +88,7 @@ It has been tested with the dockers listed in the docker dir.
 # Installation
 
 Open-lmake does not require to be installed.
-You can run it directly from the build dir.
+It can be run directly from the build dir.
 This is the simplest way unless you seek a system-wide installation.
 
 If running under Ubuntu and you have the necessary packages installed (that you can find by inspecting Makefile, the entry `DEBIAN_DEPS`),
@@ -128,11 +128,16 @@ The points to verify are:
 - the ebpf filter may send a `SIGSTOP` signal to controlled processes, you may want to verify that it cannot stop any non-tracked process
 - note that beyond sending signals, ebpf filters have basically no possbility to otherwise modify the system behavior
 
+Unless they are security specialist, the best option is probably to ask their favorite AI to do this audit.
+
 The ebpf daemon starts and ends automatically on demand.
-Because the start-up time is about a few seconds, it is only stoopped after a few minutes of inactivity.
+Because the start-up time is about a few seconds, it is only stopped after a few minutes of inactivity.
 The purpose is to ensure that there is no performance alteration at all when the host is busy at tasks totally unrelated to open-lmake.
 
 Alternatively, it is possible to start the daemon from systemctl. It must then be executed as `lmake_ebpfd`, without argument, so that it never stops.
+
+Upon installation of a new package, if it was motivated by an evolution of the ebpf daemon, it may be safer to kill it so as to ensure a fresh daemon:
+version protection only ensures open-lmake can discuss with current daemon, not that such daemon is up to date.
 
 # AppArmor
 

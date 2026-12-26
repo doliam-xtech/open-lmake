@@ -182,6 +182,9 @@ constexpr inline uint8_t n_bits(size_t n) { return NBits<size_t>-::countl_zero(n
 template<::integral T=size_t> constexpr T lsb_msk (uint8_t b) { return  (T(1)<<b)-1 ; }
 template<::integral T=size_t> constexpr T msb_msk (uint8_t b) { return -(T(1)<<b)   ; }
 
+template<class T,class U,class V> constexpr bool within ( T x , U a , V b ) { return a<=x && x<=b ; }
+template<class T,class U,class V> constexpr bool within1( T x , U a , V b ) { return a<=x && x< b ; }
+
 //
 // iota
 //
@@ -208,7 +211,7 @@ template<bool WithStart,class T> struct Iota {
 	/**/               constexpr Iota(        T e ) requires( WithStart) : bounds{T( ),e} {}
 	template<class T1> constexpr Iota( T1 b , T e ) requires( WithStart) : bounds{T(b),e} {}
 	//accesses
-	constexpr bool contains(T idx) const { return idx>=_first() && idx<_end() ; }
+	constexpr bool contains(T idx) const { return within1(idx,_first(),_end()) ; }
 private :
 	constexpr T _first() const { return WithStart ? bounds[0] : T() ; }
 	constexpr T _end  () const { return bounds[WithStart]           ; }
@@ -355,14 +358,14 @@ inline                    void operator>>( char            c , ::string& os ) { 
 inline                    void operator>>( const char*     s , ::string& os ) { os.append   (s)                                    ; }
 inline                    void operator>>(       char*     s , ::string& os ) { os.append   (s)                                    ; }
 inline                    void operator>>( nullptr_t         , ::string& os ) { os << "<null>"                                     ; }
-inline                    void operator>>( uint8_t         i , ::string& os ) { os << uint32_t(i)                                  ; }                             // avoid char when actually a int
-inline                    void operator>>( int8_t          i , ::string& os ) { os << int32_t (i)                                  ; }                             // .
+inline                    void operator>>( uint8_t         i , ::string& os ) { os << uint32_t(i)                                  ; } // avoid char when actually a int
+inline                    void operator>>( int8_t          i , ::string& os ) { os << int32_t (i)                                  ; } // .
 template<_CanDoFunc    F> void operator>>( F        const& f , ::string& os ) { f(os)                                              ; }
 template<_CanDoBool    B> void operator>>( B               b , ::string& os ) { os << (b?"true":"false")                           ; }
 template<_CanDoPtr     T> void operator>>( T*              p , ::string& os ) { os << "0x"<<to_hex(reinterpret_cast<uintptr_t>(p)) ; }
 template<_CanDoToChars N> void operator>>( N               n , ::string& os ) {
 	size_t old_sz = os.size()  ;
-	size_t new_sz = old_sz+30 ;                                                                                                                                    // more than enough to print a number
+	size_t new_sz = old_sz+30 ;                                                                                                        // more than enough to print a number
 	os.resize(new_sz) ;
 	::to_chars_result rc = ::to_chars( os.data()+old_sz , os.data()+new_sz , n ) ; SWEAR(rc.ec==::errc()) ; SWEAR(rc.ptr<=os.data()+new_sz) ;
 	os.resize(rc.ptr-os.data()) ;
@@ -382,8 +385,8 @@ template<class A,class B         > void operator>>( ::pair<A,B>     const& p    
 template<class T                 > void operator>>( ::optional<T>   const& o    , ::string& os ) { if (+o) os<<*o ; else os<<"<none>" ;                                                      }
 //
 #if HAS_UINT128
-	inline void operator>>( uint128_t i , ::string& os ) {                                                                                                         // non-standard
-		static constexpr uint64_t Max10 = uint64_t(10)*uint64_t(1000000000)*uint64_t(1000000000) ; static_assert( Max<uint64_t>/2<Max10 && Max10<Max<uint64_t> ) ; // 10^19
+	inline void operator>>( uint128_t i , ::string& os ) {                                                                                                           // non-standard
+		static constexpr uint64_t Max10 = uint64_t(10)*uint64_t(1000000000)*uint64_t(1000000000) ; static_assert( within1(Max10,Max<uint64_t>/2+1,Max<uint64_t>) ) ; // 10^19
 		// try easy case
 		if (i<=Max<uint64_t>) { os << uint64_t(i) ; return ; }
 		// do complex case
@@ -395,7 +398,7 @@ template<class T                 > void operator>>( ::optional<T>   const& o    
 		s << widen(lsb_str,19,true/*right*/,'0'/*fill*/) ;
 		os << s ;
 	}
-	inline void operator>>( int128_t i , ::string& os ) {                                                                                                          // non-standard
+	inline void operator>>( int128_t i , ::string& os ) {                                                                                                            // non-standard
 		if (i>=0) os <<      uint128_t( i) ;
 		else      os << '-'<<uint128_t(-i) ;
 	}

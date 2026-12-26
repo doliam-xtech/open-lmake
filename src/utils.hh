@@ -185,7 +185,7 @@ inline ::string mk_py_str   (bool          b) { return b ? "True" : "False"     
 
 // ::isprint is too high level as it accesses environment, which may not be available during static initialization
 inline constexpr bool is_printable(char c) {
-	return uint8_t(c)>=0x20 && uint8_t(c)<=0x7e ;
+	return within( uint8_t(c) , 0x20 , 0x7e ) ;
 }
 inline bool is_printable(::string const& s) {
 	for( char c : s ) if (!is_printable(c)) return false ;
@@ -614,7 +614,7 @@ public :
 	/**/      Fd                dup        (                             ) const { return ::dup(fd) ;                     }
 	constexpr Fd                detach     (                             )       { Fd res = self ; fd = -1 ; return res ; }
 	constexpr void              close      (                             )       ;
-	/**/      bool              is_std     (                             ) const { return fd>=0 && fd<Std.fd            ; }
+	/**/      bool              is_std     (                             ) const { return within( fd , 0 , Std.fd )     ; }
 	/**/      void              no_std     (                             )       ;
 	/**/      void              cloexec    (bool          set       =true) const { ::fcntl(fd,F_SETFD,set?FD_CLOEXEC:0) ; }
 	constexpr size_t            hash       (                             ) const { return fd ;                            }
@@ -894,11 +894,13 @@ template<::integral I,I DfltVal> consteval I _macro_val_str(const char* n_str) {
 		if ( *n_str=='x' || *n_str=='X' ) { n_str++ ; base = 16 ; }
 		else                                          base =  8 ;
 	}
-	for( const char* p=n_str ; *p ; p++ )
-		if      ( '0'<=*p && *p<='9' && (*p-'0'   <base) ) { if (::is_same_v<I,bool>) n |= *p!='0' ; else n = (n*base) + (*p-'0'   ) ; }
-		else if ( 'a'<=*p && *p<='z' && (*p-'a'+10<base) ) { if (::is_same_v<I,bool>) n  = true    ; else n = (n*base) + (*p-'a'+10) ; }
-		else if ( 'A'<=*p && *p<='Z' && (*p-'A'+10<base) ) { if (::is_same_v<I,bool>) n  = true    ; else n = (n*base) + (*p-'A'+10) ; }
+	for( const char* p=n_str ; *p ; p++ ) {
+		char c = *p ;
+		if      ( within(c,'0','9') && (c-'0'   <base) ) { if (::is_same_v<I,bool>) n |= c!='0' ; else n = (n*base) + (c-'0'   ) ; }
+		else if ( within(c,'a','z') && (c-'a'+10<base) ) { if (::is_same_v<I,bool>) n  = true   ; else n = (n*base) + (c-'a'+10) ; }
+		else if ( within(c,'A','Z') && (c-'A'+10<base) ) { if (::is_same_v<I,bool>) n  = true   ; else n = (n*base) + (c-'A'+10) ; }
 		else                                                 return DfltVal ;
+	}
 	if ( !::is_same_v<I,bool> && is_neg ) n = -n ;
 	return n ;
 }
@@ -928,7 +930,7 @@ inline constexpr void Fd::close() {
 inline void Fd::no_std() {
 	if (!is_std()) return ;
 	int new_fd = ::fcntl( fd , F_DUPFD_CLOEXEC , Std.fd+1 ) ;
-	swear_prod(new_fd>Std.fd,"cannot duplicate",fd) ;
+	swear_prod( new_fd>Std.fd , "cannot duplicate",fd ) ;
 	close() ;
 	fd = new_fd ;
 }
@@ -976,18 +978,18 @@ template<class... A> [[noreturn]] void run_time_crash( int n_hide , int sig , in
 //
 
 inline constexpr bool is_word_char(char c) {
-	if ( '0'<=c && c<='9' ) return true  ;
-	if ( 'a'<=c && c<='z' ) return true  ;
-	if ( 'A'<=c && c<='Z' ) return true  ;
-	if ( c=='_'           ) return true  ;
-	/**/                    return false ;
+	if ( within(c,'0','9') ) return true  ;
+	if ( within(c,'a','z') ) return true  ;
+	if ( within(c,'A','Z') ) return true  ;
+	if ( c=='_'            ) return true  ;
+	/**/                     return false ;
 }
 
 inline constexpr bool _can_be_delimiter(char c) {                   // ensure delimiter does not clash with encoding
-	if ( c=='\\'          ) return false ;
-	if ( 'a'<=c && c<='z' ) return false ;
-	if ( '0'<=c && c<='9' ) return false ;
-	/**/                    return true  ;
+	if ( c=='\\'           ) return false ;
+	if ( within(c,'a','z') ) return false ;
+	if ( within(c,'0','9') ) return false ;
+	/**/                     return true  ;
 }
 // guarantees that result contains only printable characters and no Delimiter
 template<char Delimiter> ::string mk_printable(::string const& s) { // encode s so that it is printable and contains no delimiter
@@ -1047,8 +1049,8 @@ template<char Delimiter> ::string parse_printable( ::string const& x , size_t&/*
 				case 'x' : {
 					pos += 2 ;
 					throw_unless( pos<x.size() , "\\x near end of string" ) ;
-					char x = 0 ; if ( char d=x_c[pos-1] ; d>='0' && d<='9' ) x += d-'0' ; else if ( d>='a' && d<='f' ) x += 10+d-'a' ; else throw cat("illegal \\x hex digit ",d) ;
-					x <<= 4    ; if ( char d=x_c[pos  ] ; d>='0' && d<='9' ) x += d-'0' ; else if ( d>='a' && d<='f' ) x += 10+d-'a' ; else throw cat("illegal \\x hex digit ",d) ;
+					char x ;       if ( char d=x_c[pos-1] ; within(d,'0','9') ) x  = d-'0' ; else if ( within(d,'a','f') ) x  = 10+d-'a' ; else throw cat("illegal \\x hex digit ",d) ;
+					/**/ x <<= 4 ; if ( char d=x_c[pos  ] ; within(d,'0','9') ) x += d-'0' ; else if ( within(d,'a','f') ) x += 10+d-'a' ; else throw cat("illegal \\x hex digit ",d) ;
 					res += x ;
 				} break/*switch*/ ;
 				//

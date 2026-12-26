@@ -43,7 +43,7 @@ else :
 	os.makedirs('mod',exist_ok=True)
 	print(                 file=open('sub_mod.py','w'))
 	print('import sub_mod',file=open('mod.py'    ,'w'))
-	ut.lmake(  done=1 , new=2 , rc=0 )
+	ut.lmake( done=1 , new=2 , rc=0 )
 
 	os.makedirs('__pycache__',exist_ok=True)
 	open(f'__pycache__/mod.cpython-{sys.version_info.major}{sys.version_info.minor}.pyc','w')

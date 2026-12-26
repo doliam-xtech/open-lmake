@@ -118,7 +118,7 @@ in_addr_t SockFd::s_addr( ::string const& host , bool name_ok ) {
 				first = true             ;
 				continue ;
 			}
-			if ( c>='0' && c<='9' ) {
+			if ( within(c,'0','9') ) {
 				byte = byte*10 + (c-'0') ;
 				if      (first    ) { n++ ; first0 = c=='0' ; first = false ; }
 				else if (first0   ) goto ByName ;

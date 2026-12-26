@@ -14,18 +14,24 @@ struct Gather ;
 
 struct AutodepEbpf {
 	struct Consumer {
+		struct RootInfo {
+			::string   pfx      ;
+			EbpfRootId view_idx = -1 ;
+			FileLoc    loc      = {} ;
+		} ;
 		// cxtors & co
 		void init(Gather&) ;
 		// accesses
 		// services
 		void handle_event( EbpfDaemon::ThreadCtx const& , EbpfEventHdr const& , ::string const& file ) ;
 		// data
-		Gather*                     gather    = nullptr ;
-		RealPath                    rp        ;
-		::vector<FileLoc>           locs      ; // indexed by root_id
-		::vector<::vector<FileLoc>> phys_locs ; // indexed as ade.views_s
+		Gather*                     gather        = nullptr ;
+		RealPath                    rp            ;
+		::vector<::vector<FileLoc>> phys_locs     ; // indexed as ade.views_s
+		::vector<RootInfo         > tracked_infos ; // indexed by root_id-EBPF_ROOT_ID_TRACKED
+		::vector_s                  ext_pfxs      ; // indexed by root_id-EBPF_ROOT_ID_EXT     ; external dirs in case they are needed for dir move
 	} ;
-	static int/*rc*/ s_prepare_child(void*) ;   // must be called from child
+	static int/*rc*/ s_prepare_child(void*) ;       // must be called from child
 	// cxtors & co
 	AutodepEbpf() = default ;
 	AutodepEbpf(Gather& g) { init(g) ; }
@@ -38,7 +44,6 @@ struct AutodepEbpf {
 	void consume () { ring_buf.consume () ; }
 	void finalize() { ring_buf.finalize() ; }
 	// data
-	EbpfDaemon::RingBuf<Consumer> ring_buf ;
-	::vector_s                    roots    ;
+	EbpfDaemon::RingBuf<Consumer> ring_buf  ;
 } ;
 

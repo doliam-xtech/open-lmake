@@ -266,7 +266,7 @@ it will be transferred as a default value for rules, to the extent it is necessa
 </ul>
 <h1 id="installation"><a class="header" href="#installation">Installation</a></h1>
 <p>Open-lmake does not require to be installed.
-You can run it directly from the build dir.
+It can be run directly from the build dir.
 This is the simplest way unless you seek a system-wide installation.</p>
 <p>If running under Ubuntu and you have the necessary packages installed (that you can find by inspecting Makefile, the entry <code>DEBIAN_DEPS</code>),
 you can make a Debian package:</p>
@@ -316,10 +316,13 @@ The points to verify are:</p>
 <li>the ebpf filter may send a <code>SIGSTOP</code> signal to controlled processes, you may want to verify that it cannot stop any non-tracked process</li>
 <li>note that beyond sending signals, ebpf filters have basically no possbility to otherwise modify the system behavior</li>
 </ul>
+<p>Unless they are security specialist, the best option is probably to ask their favorite AI to do this audit.</p>
 <p>The ebpf daemon starts and ends automatically on demand.
-Because the start-up time is about a few seconds, it is only stoopped after a few minutes of inactivity.
+Because the start-up time is about a few seconds, it is only stopped after a few minutes of inactivity.
 The purpose is to ensure that there is no performance alteration at all when the host is busy at tasks totally unrelated to open-lmake.</p>
 <p>Alternatively, it is possible to start the daemon from systemctl. It must then be executed as <code>lmake_ebpfd</code>, without argument, so that it never stops.</p>
+<p>Upon installation of a new package, if it was motivated by an evolution of the ebpf daemon, it may be safer to kill it so as to ensure a fresh daemon:
+version protection only ensures open-lmake can discuss with current daemon, not that such daemon is up to date.</p>
 <h1 id="apparmor"><a class="header" href="#apparmor">AppArmor</a></h1>
 <p>AppArmor tuning is currently only known to be required on Ubuntu starting at 24.04.</p>
 <p>If open-lmake is installed with the Debian package, there is nothing to do.

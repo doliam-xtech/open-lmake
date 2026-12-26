@@ -669,8 +669,8 @@ CacheHitInfo CrunData::match( CompileDigest const& compile_digest , Cnode&/*out*
 	//
 	Trace trace("match",idx(),compile_digest,n_statics,deps_.size(),dep_crcs_.size()) ;
 	//
-	SWEAR( n_statics<=dep_crcs_    .size() && dep_crcs_    .size()<=deps_    .size() , n_statics,deps_    ,dep_crcs_     ) ;
-	SWEAR( n_statics<=dep_crcs_view.size() && dep_crcs_view.size()<=deps_view.size() , n_statics,deps_view,dep_crcs_view ) ;
+	SWEAR( within(dep_crcs_    .size(),n_statics,deps_    .size()) , n_statics,deps_    ,dep_crcs_     ) ;
+	SWEAR( within(dep_crcs_view.size(),n_statics,deps_view.size()) , n_statics,deps_view,dep_crcs_view ) ;
 	// first check static deps
 	for( NodeIdx i : iota(n_statics) ) {
 		SWEAR_PROD( deps_view[i]==deps_[i] , self,i,deps_view[i],deps_[i] ) ;                                                                        // static deps only depend on job
