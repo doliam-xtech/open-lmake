@@ -478,6 +478,7 @@ namespace Engine {
 		AutodepEnv      & ade       = jsrr.autodep_env     ;
 		JobSpace        & job_space = jsrr.job_space       ;
 		::string          tmp_dir_s ;
+		BackendTag        be_tag    = +job->backend ? job->backend : BackendTag::Local ;        // job has no backend if it has never run in this repo (i.e. it only hit the cache)
 		{	bool add_key = false ;
 			if (ro.flags[ReqFlag::TmpDir]) { tmp_dir_s = with_slash(ro.flag_args[+ReqFlag::TmpDir]) ; goto Tmp ; }
 			if (ro.flags[ReqFlag::StdTmp])                                                            goto Tmp ;
@@ -501,7 +502,7 @@ namespace Engine {
 		if (+jsrr.chroot_info.dir_s               ) res << ",\tchroot_dir         = "<<mk_py_str(no_slash(jsrr.chroot_info.dir_s                              ))<<'\n' ;
 		if (+jsrr.chroot_info.actions             ) res << ",\tchroot_actions     = "<<mk_py_str(cat     (jsrr.chroot_info.actions                            ))<<'\n' ;
 		/**/                                        res << ",\tdebug_dir          = "<<mk_py_str(no_slash(dbg_dir_s                                           ))<<'\n' ;
-		/**/                                        res << ",\tdomain_name        = "<<mk_py_str(         Backends::Backend::s_tab[+job->backend]->domain_name )<<'\n' ;
+		/**/                                        res << ",\tdomain_name        = "<<mk_py_str(         Backends::Backend::s_tab[+be_tag]->domain_name       )<<'\n' ;
 		/**/                                        res << ",\tis_python          = "<<mk_py_str(         job->rule()->is_python                               )<<'\n' ;
 		/**/                                        res << ",\tkey                = "<<mk_py_str(         key                                                  )<<'\n' ;
 		/**/                                        res << ",\tjob                = "<<                   +job                                                  <<'\n' ;
@@ -518,8 +519,8 @@ namespace Engine {
 		if (ade.readdir_ok                        ) res << ",\treaddir_ok         = "<<mk_py_str(         ade.readdir_ok                                       )<<'\n' ;
 		/**/                                        res << ",\trepo_root          = "<<mk_py_str(no_slash(*g_repo_root_s                                      ))<<'\n' ;
 		if (+job_space.repo_view_s                ) res << ",\trepo_view          = "<<mk_py_str(no_slash(job_space.repo_view_s                               ))<<'\n' ;
-		if (+jsrr.stdout                          ) res << ",\tstdin              = "<<mk_py_str(         jsrr.stdin                                           )<<'\n' ;
-		if (+jsrr.stdin                           ) res << ",\tstdout             = "<<mk_py_str(         jsrr.stdout                                          )<<'\n' ;
+		if (+jsrr.stdin                           ) res << ",\tstdin              = "<<mk_py_str(         jsrr.stdin                                           )<<'\n' ;
+		if (+jsrr.stdout                          ) res << ",\tstdout             = "<<mk_py_str(         jsrr.stdout                                          )<<'\n' ;
 		if (+ade.sub_repo_s                       ) res << ",\tsub_repo           = "<<mk_py_str(no_slash(ade.sub_repo_s                                      ))<<'\n' ;
 		/**/                                        res << ",\ttmp_dir            = "<<mk_py_str(no_slash(tmp_dir_s                                           ))<<'\n' ;
 		if (+job_space.tmp_view_s                 ) res << ",\ttmp_view           = "<<mk_py_str(no_slash(job_space.tmp_view_s                                ))<<'\n' ;
@@ -634,13 +635,15 @@ namespace Engine {
 		Trace trace("debug") ;
 		ReqOptions const& ro = ecr.options ;
 		//
-		Job job ;
+		Job  job    ;
+		Node target ;
 		if (ecr.is_job()) {
 			job = ecr.job() ;
 		} else {
 			::vector<Node> targets = ecr.targets() ;
 			throw_unless( targets.size()==1 , "can only debug a single target" ) ;
-			job = _job_from_target(ecr.fd,ro,targets[0]) ;
+			target = targets[0]                          ;
+			job    = _job_from_target(ecr.fd,ro,target) ;
 		}
 		/**/                   if (!job          ) throw cat("no job found"                        ) ;
 		Rule r = job->rule() ; if (!r            ) throw cat("no rule found"                       ) ;
@@ -649,6 +652,17 @@ namespace Engine {
 		JobInfo job_info = job.job_info() ;
 		if (!job_info.start.start) {
 			audit( ecr.fd , ro , Color::Note , "no info available" ) ;
+			return false ;
+		}
+		SyncGuard sync_guard { g_config->server_file_sync } ;
+		for( Dep const& d : job->deps ) {                                            // debug script cleans up targets, so refuse before if it cannot run
+			if ( !d->crc.exists() || d->buildable==Buildable::Codec     ) continue ; // codec deps are not files
+			if ( FileInfo(d->name(),{.sync_guard=&sync_guard}).exists() ) continue ;
+			::string args ;
+			if (+target) args = mk_file(target->name(),FileDisplay::Shell)                                        ;
+			else         args = "-R "+mk_shell_str(r->user_name())+" -J "+mk_file(job->name(),FileDisplay::Shell) ;
+			audit( ecr.fd , ro , Color::Err  , "dep not on disk : "+mk_file(d->name()) , false/*as_is*/            ) ;
+			audit( ecr.fd , ro , Color::Note , "consider : lmake -a "+args             , false/*as_is*/ , 1/*lvl*/ ) ;
 			return false ;
 		}
 		//

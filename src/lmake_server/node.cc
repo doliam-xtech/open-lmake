@@ -491,9 +491,8 @@ namespace Engine {
 			if (!dri.waiting()) {
 				ReqInfo::WaitInc sav_n_wait{ri} ;                                                         // appear waiting in case of recursion loop (loop will be caught because of no job on going)
 				MakeAction dma =
-					query                     ? MakeAction::Query
-				:	ri.goal<=NodeGoal::Status ? MakeAction::Status
-				:	                            MakeAction::Dsk
+					ri.goal<=NodeGoal::Status ? ( query ? MakeAction::QueryStatus : MakeAction::Status )
+				:	                            ( query ? MakeAction::Query       : MakeAction::Dsk    )
 				; //!                vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
 				bool dir_triggered = dir->make( dri , dma , ri.speculate ) ;
 				//                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -509,7 +508,7 @@ namespace Engine {
 				set_status(NodeStatus::Uphill) ;                                                          // temporarily, until dir is built and we know the definitive answer
 				goto NotDone ;                                                                            // return value is meaningless when waiting
 			}
-			if ( query && !dir->done(dri) ) { trace("query_dir") ; return false/*found*/ ; }
+			if ( query && !dir->done(dri,ri.goal) ) { trace("query_dir") ; return false/*found*/ ; }      // pass goal explicitly as dri.goal is restored if query cannot conclude
 			SWEAR(dir->done(dri)) ;                                                                       // after having called make, dep must be either waiting or done
 		}
 		switch (dir->buildable) {
@@ -588,11 +587,14 @@ namespace Engine {
 		bool                                dry_run        = req->options.flags[ReqFlag::DryRun] ;
 		::array<RuleIdx,2>                  multi          = {NoIdx,NoIdx}                       ;
 		bool                                stop_speculate = speculate<ri.speculate && +ri.goal  ;
-		bool                                query          = make_action==MakeAction::Query      ;
+		bool                                query          = make_action>=MakeAction::Query      ;
 		bool                                chk_regenerate = false                               ;                    // anti infinite loop : may only regenerate once
 		RejectSet/*lazy*/                   known_rejected { self }                              ;
 		::string/*lazy*/                    name_          ;                                                          // = name()
 		bool                                triggered      = false                               ;
+		NodeGoal                            old_goal       = ri.goal                             ;                    // to restore state after a query that cannot conclude
+		RuleIdx                             old_prio_idx   = ri.prio_idx                         ;                    // .
+		bool                                old_single     = ri.single                           ;                    // .
 		Trace trace("Nmake",idx(),ri,make_action,crc) ;
 		ri.speculate &= speculate ;
 		//vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
@@ -696,7 +698,8 @@ namespace Engine {
 								else                                     reason = {JobReasonTag::NoTarget      ,+idx()} ;
 							}
 						}
-						if (ri.live_out) jri.live_out = ri.live_out ;                                                              // transmit user request to job for last level live output
+						if (ri.live_out           ) jri.live_out     = ri.live_out ;                                               // transmit user request to job for last level live output
+						if (ri.goal==NodeGoal::Dsk) jri.need_content = true        ;                                               // a status only cache hit is not enough
 						bool job_triggered ;
 						//                                vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
 						if      (!query ) job_triggered = jt->make( jri , JobMakeAction::Status , reason , ri.speculate ).second ;
@@ -711,7 +714,7 @@ namespace Engine {
 						trace("job",ri,STR(query),jt,STR(jri.waiting()),STR(jt.produces(idx())),polluted,STR(busy)) ;
 						if (jri.waiting()) {
 							jt->add_watcher(jri,idx(),ri,ri.pressure) ;
-						} else if (!jri.done()) {
+						} else if ( !jri.done() || (query&&+reason) ) {                                                            // if query with a reason, job would rerun although done
 							SWEAR(query) ;
 							goto Wait ;
 						} else if (jt.produces(idx())) {                                                                           // jobs in error are deemed to produce all their potential targets
@@ -723,7 +726,8 @@ namespace Engine {
 				}
 				if (ri.waiting()   ) goto Wait     ;
 				if (prod_idx!=NoIdx) goto DoWakeup ;
-				ri.prio_idx = it.idx ;
+				if (ri.single) ri.single   = false  ;                                                      // job no more generates us (e.g. cache entry has been replaced), do full analysis as above
+				else           ri.prio_idx = it.idx ;
 			}
 		DoWakeup :
 			if (prod_idx==NoIdx) {
@@ -757,6 +761,10 @@ namespace Engine {
 							req->audit_node( Color::Note , "unlinked" , idx() ) ;
 						}
 					}
+				} else if ( ri.goal==NodeGoal::Dsk && not_downloaded() && ok()==No && !dry_run && !FileInfo(name()).exists() ) {
+					// file was left absent by a status only cache hit and cannot be rebuilt : record it, else a job reading it (if error is ignored) would never be up-to-date
+					set_crc_date( Crc::None , {FileInfo()}/*sig*/ ) ;
+					polluted = Polluted::Job ;                                                             // ensure file is rebuilt as soon as job is no more in error
 				}
 			}
 			ri.done_ = ri.goal ;
@@ -768,6 +776,11 @@ namespace Engine {
 		trace("wakeup",ri,conform_idx(),actual_job) ;
 		ri.wakeup_watchers() ;
 	Wait :
+		if ( query && !ri.done() && !ri.waiting() ) {                                                      // if query cannot conclude, leave no trace, else next make may be fooled
+			ri.goal     = old_goal     ;
+			ri.prio_idx = old_prio_idx ;
+			ri.single   = old_single   ;
+		}
 		if (stop_speculate) _propag_speculate(ri) ;
 		trace("done",ri) ;
 		return triggered ;
@@ -838,6 +851,10 @@ namespace Engine {
 			ReqInfo& ri = req_info(r) ;
 			if (modified) ri.done_  = ::min( ri.done_ , NodeGoal::Status ) ; // target is not conform on disk any more
 			if (+sd     ) ri.manual = {}                                   ; // if we passed a sig, we know the disk state, and we just updated our records
+			if (not_downloaded()) {                                          // status only cache hit (or empty file dated at the epoch, in which case this only costs an additional disk check)
+				ri.done_  = ::min( ri.done_ , NodeGoal::Status ) ;
+				ri.manual = Manual::Unknown                      ;           // disk must be checked if target is later needed on disk
+			}
 		}
 		return modified ;
 	}

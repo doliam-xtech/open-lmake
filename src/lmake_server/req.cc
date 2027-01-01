@@ -76,10 +76,16 @@ namespace Engine {
 			trace("job",data.job) ;
 			//
 			Job::ReqInfo& jri = data.job->req_info(self) ;
-			jri.live_out = data.options.flags[ReqFlag::LiveOut] ;
-			//vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
-			data.job->make( jri , JobMakeAction::Status , {}/*JobReason*/ , No/*speculate*/ ) ;
-			//^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+			jri.live_out     = data.options.flags[ReqFlag::LiveOut] ;
+			jri.need_content = true                                 ;
+			// targets are missing on disk after a status only cache hit
+			JobReason reason ;
+			if (ecr.is_job())
+				for( Target t : data.job->targets() )
+					if ( t->has_actual_job(data.job) && t->not_downloaded() ) { reason = {JobReasonTag::NoTarget,+t} ; break ; }
+			//vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+			data.job->make( jri , JobMakeAction::Status , reason , No/*speculate*/ ) ;
+			//^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 			if (ecr.is_job()) {
 				if (jri.done()) data.job_up_to_date = true ;
 			} else {

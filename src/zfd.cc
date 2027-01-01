@@ -252,7 +252,8 @@ InflateFd::~InflateFd() {
 						}
 						_zlib_state.next_in  = ::launder(reinterpret_cast<uint8_t const*>( _buf + _pos )) ;
 						_zlib_state.avail_in = _len                                                       ;
-						::inflate(&_zlib_state,Z_NO_FLUSH) ;
+						int rc = ::inflate(&_zlib_state,Z_NO_FLUSH) ;
+						throw_unless( rc==Z_OK || (rc==Z_STREAM_END&&!_zlib_state.avail_out) , "corrupted data from ",self ) ;
 						_pos = ::launder(reinterpret_cast<char const*>(_zlib_state.next_in)) - _buf ;
 						_len = _zlib_state.avail_in                                                 ;
 					}
@@ -271,7 +272,8 @@ InflateFd::~InflateFd() {
 						}
 						in_buf.pos  = _pos      ;
 						in_buf.size = _pos+_len ;
-						size_t rc = ::ZSTD_decompressStream( _zstd_state , &out_buf , &in_buf ) ; SWEAR_PROD(!::ZSTD_isError(rc)) ;
+						size_t rc = ::ZSTD_decompressStream( _zstd_state , &out_buf , &in_buf ) ;
+						throw_if( ::ZSTD_isError(rc) , "corrupted data from ",self ) ;
 						_pos = in_buf.pos               ;
 						_len = in_buf.size - in_buf.pos ;
 					}

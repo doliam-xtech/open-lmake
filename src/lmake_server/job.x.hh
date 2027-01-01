@@ -71,6 +71,19 @@ enum class SpecialStep : uint8_t { // ordered by increasing importance
 ,	Err
 } ;
 
+enum class SubmitResult : uint8_t { // result of submitting a plain job
+	NotReady                        // nothing done as some deps are missing on disk : wait for them if job is waiting, else restart analysis to ask for them
+,	NewDeps                         // not submitted, but deps have been updated : analyze them
+,	Error                           // not submitted, resources could not be computed
+,	Running                         // already running for another req
+,	Submitted                       // submitted to backend (job is in error if backend refused it)
+,	Hit                             // cache hit, if not exhaustive, there may be new deps
+,	StatusHit                       // idem, but targets have not been downloaded
+//
+// aliases
+,	Triggered = Submitted           // >=Triggered means something happened because of this submission
+} ;
+
 namespace Engine {
 
 	struct SubmitInfo ;
@@ -264,6 +277,7 @@ namespace Engine {
 		void mk_has_run() {
 			force  = false ;                                   // cmd has been executed, it is not new any more
 			reason = {}    ;                                   // reasons were to trigger the ending job, there are none now
+			missed = false ;                                   // cache must be looked up again with new deps
 		}
 		void add_watcher( Node watcher , NodeReqInfo& watcher_req_info ) {
 			ReqInfo::add_watcher(watcher,watcher_req_info) ;
@@ -301,6 +315,8 @@ namespace Engine {
 		bool             miss_live_out     :1 = false ;        //          1 bit , live_out info has not been sent to user
 		bool             dry_run_modif     :1 = false ;        //          1 bit , if true <=> all targets are deemed modified when dry_run
 		bool             dry_run_reported  :1 = false ;        //          1 bit , if true <=> job has been reported when dry_run, it is deemed to have run
+		bool             need_content      :1 = false ;        //          1 bit , if true <=> targets are needed on disk, a status only cache hit is not enough
+		bool             missed            :1 = false ;        //          1 bit , if true <=> cache has been looked up and missed, deps are necessary on disk to run job
 	private :
 		Step _step:NBits<Step> = {} ;                          //          3 bits
 	} ;
@@ -472,7 +488,7 @@ namespace Engine {
 			else                      { res = full_name(                ) ; res.resize(res.find(RuleData::JobMrkr)) ; }           // heavier, but works without rule
 			return res ;
 		}
-		::string unique_name() const ;
+		::string unique_name(Hash::Crc cmd_crc={}) const ;                                                                        // use current cmd if no cmd_crc
 		//
 		ReqInfo const& c_req_info  ( Req                                        ) const ;
 		ReqInfo      & req_info    ( Req                                        ) const ;
@@ -554,12 +570,15 @@ namespace Engine {
 		void _reset_targets   (Rule::RuleMatch const&)       ;
 		void _reset_targets   (                      )       { _reset_targets(rule_match()) ; }
 		void _propag_speculate(ReqInfo const&        ) const ;
+		bool _may_hit         (Req                   ) const ;    // if true <=> cache may be looked up when submitting job, without requiring deps on disk
 		//
 		void                                             _submit_codec   ( Req                             )       ;
 		void                                             _submit_req     ( Req                             )       ;
 		::pair<bool/*maybe_new_deps*/,bool/*triggered*/> _submit_special ( ReqInfo&                        )       ;
-		::pair<bool/*maybe_new_deps*/,bool/*triggered*/> _submit_plain   ( ReqInfo& , CoarseDelay pressure )       ;
+		SubmitResult                                     _submit_plain   ( ReqInfo& , CoarseDelay pressure )       ;
 		void                                             _do_set_pressure( ReqInfo& , CoarseDelay          ) const ;
+		//
+		Bool3/*ok*/ _chk_early_deps( ReqInfo& , ::vmap_s<DepDigest>&/*inout*/ early_deps , CoarseDelay pressure ) ;
 		// data
 		// START_OF_VERSIONING REPO
 		struct IfPlain {

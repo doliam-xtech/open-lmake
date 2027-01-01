@@ -360,6 +360,7 @@ namespace Backends {
 		Rule::RuleMatch            match                 = job->rule_match()              ;
 		::vmap_s<DepDigest>&       deps                  = submit_info.deps               ;                                         // these are the deps for dynamic attriute evaluation
 		size_t                     n_chked_deps          = deps.size()                    ;
+		size_t                     n_submit_deps         = deps.size()                    ;
 		StartSteps                 steps                 ;
 		::vmap_s<DepSpec>          dep_specs             = rd.deps_attrs.dep_specs(match) ;                                         // this cannot fail as it was already run to construct job
 		//
@@ -511,20 +512,21 @@ namespace Backends {
 				if ( auto it=dep_idxes.find(dn) ; it!=dep_idxes.end() )                                       reply.deps[it->second].second.first |= dd ;              // update existing dep
 				else                                                    { dep_idxes[dn] = reply.deps.size() ; reply.deps.emplace_back(dn,::pair(dd,ExtraDflags())) ; } // create new dep
 		}
-		bool deps_done =                                                             // true if all deps are done for at least one non-zombie req
+		bool deps_done =                                                                                              // true if all deps are done for at least one non-zombie req
 			::any_of(
 				reqs
 			,	[&](Req r) {
 					return
 						!r.zombie()
 					&&	::all_of(
-							::span( deps.data()+n_chked_deps , deps.size()-n_chked_deps )
+							::span( deps.data()+n_submit_deps , deps.size()-n_submit_deps )
 						,	[&](auto const& dn_dd) {
-								if ( track_all_deps==No                                              ) return true ;
-								if ( track_all_deps==Maybe && !dn_dd.second.dflags[Dflag::Essential] ) return true ;
-								if ( !dn_dd.second.accesses_                                         ) return true ;
 								Node d { dn_dd.first } ;
-								return +d && d->done(r,NodeGoal::Dsk) ;
+								if ( +d && d->done(r,NodeGoal::Dsk)                                  ) return true  ;
+								if ( +d && d->is_missing()                                           ) return false ; // file may have been left absent by a status only cache hit
+								if ( track_all_deps==No                                              ) return true  ;
+								if ( track_all_deps==Maybe && !dn_dd.second.dflags[Dflag::Essential] ) return true  ;
+								return !dn_dd.second.accesses_ ;
 							}
 						)
 					;

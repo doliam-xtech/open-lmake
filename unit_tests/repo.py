@@ -101,4 +101,4 @@ else :
 
 	print('const char* dep = "my_dep2" ;',file=open('dep.h','w'))
 
-	ut.lmake( 'exe/a.repo_dir/b.zip_dir/c' , changed=1 , steady=1 , done=1 )
+	ut.lmake( 'exe/a.repo_dir/b.zip_dir/c' , changed=1 , done=2 ) # git pull creates a .git/ORIG_HEAD file, as it was removed by rm above

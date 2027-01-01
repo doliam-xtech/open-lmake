@@ -133,6 +133,10 @@ class Job :
 		preamble += f'export LMAKE_DEBUG_KEY={mk_shell_str(self.key)}\n'      ; keep_env.add('LMAKE_DEBUG_KEY')
 		preamble +=  'export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"\n' ; keep_env.add('XAUTHORITY'     ) # keep existing value if defined, else use usual default
 		#
+		# provide access to original stdin & stdout as job is redirected, $$ is this script, which stays alive while job runs
+		if self.stdin  : preamble += 'export LMAKE_DEBUG_STDIN=/proc/$$/fd/0\n'  ; keep_env.add('LMAKE_DEBUG_STDIN' )
+		if self.stdout : preamble += 'export LMAKE_DEBUG_STDOUT=/proc/$$/fd/1\n' ; keep_env.add('LMAKE_DEBUG_STDOUT')
+		#
 		if self.environ : preamble += '#\n'
 		for k,v in self.expanded_environ.items() :
 			if   k=='UID' : preamble += f'export {k}={mk_shell_str(v)} 2>/dev/null || :\n' # UID is read-only on some systems

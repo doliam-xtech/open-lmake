@@ -313,12 +313,8 @@ M port to Darwin
 	- for targets whose size>4k
 	- check mtime as a user could modify file without telling anyone
 	- check access permissions
-* avoid computing deps on disk for cached jobs
-	- make status is enough as downloading does not require deps on disk
-	- split a cache.download() into :
-		- cache.download_status() : copy in info only
-		- cache.download_disk  () : copy in info + data (same as today's cache.download())
-	- balance between parallism and pessimism :
+* anticipate that the content of the targets of a job that hits the cache will be needed (for now, they are only downloaded once this is certain)
+	- balance between parallelism and pessimism :
 		- anticipate each actual run generates a new content
 		- anticipate that a cache hit (of a dep) leads to a cache hit (of the depending job)
 * in RealPath::solve, try reading link /proc/self/fd/<fd> after having opened file, in case this avoids numerous readlink calls

@@ -198,6 +198,22 @@ we apply <https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines> to the b
 	- `Job::end`    : analyze a Job at end of execution, calling make to analyze the result
 		- calls `Job::make` to analyze execution and ensure everything is ok (or re-submit if there is any reason to do so)
 
+## Cache hits
+- `lmake` only makes 2 promises regarding files on disk, whether jobs hit the cache or not:
+	- `lmake t`: `t` is up-to-date on disk
+	- `lmake -a t`: `t` and all the files it depends on, directly or indirectly, are up-to-date on disk
+- all the rest is how it is done today and may change, e.g. to anticipate downloads:
+	- when a job hits the cache, only its status and the crc's of its targets are acquired, as this is enough to analyze its dependents
+	- all its targets are downloaded as soon as the content of one of them is needed, i.e. when it is:
+		- promised to user as described above
+		- or a dep of a job that must actually run
+		- or accessed by a function computing the `cache` attribute of a rule
+	- when a job must run after a cache hit, its incremental targets are downloaded first as they are its starting point
+		- unless they are up-to-date on disk or `lmake -I` is used
+	- if a job writes to a source, its targets are always downloaded, as no job can be remade later to get the content of a source
+- invariant: a target that has not been downloaded has a known crc, a sig reduced to its tag and no file on disk
+	- this is the same state as if it had been generated, then unlinked by user
+
 ## State
 - the state is directly maintainted on disk in mapped files:
 	- files are located in `LMAKE/store`

@@ -87,6 +87,7 @@ enum class NodeMakeAction : uint8_t {
 ,	Status
 ,	Dsk
 ,	Query                             // query only, no job is executed, besides that, looks like Dsk
+,	QueryStatus                       // query only, no job is executed, besides that, looks like Status
 } ;
 
 enum class NodeStatus : uint8_t {
@@ -132,10 +133,11 @@ namespace Engine {
 
 inline NodeGoal mk_goal(NodeMakeAction ma) {
 	static constexpr ::amap<NodeMakeAction,NodeGoal,N<NodeMakeAction>> Goals = {{
-		{ NodeMakeAction::Wakeup  , NodeGoal::None   }
-	,	{ NodeMakeAction::Status  , NodeGoal::Status }
-	,	{ NodeMakeAction::Dsk     , NodeGoal::Dsk    }
-	,	{ NodeMakeAction::Query   , NodeGoal::Dsk    }
+		{ NodeMakeAction::Wakeup      , NodeGoal::None   }
+	,	{ NodeMakeAction::Status      , NodeGoal::Status }
+	,	{ NodeMakeAction::Dsk         , NodeGoal::Dsk    }
+	,	{ NodeMakeAction::Query       , NodeGoal::Dsk    }
+	,	{ NodeMakeAction::QueryStatus , NodeGoal::Status }
 	}} ;
 	static_assert(chk_enum_tab(Goals)) ;
 	return Goals[+ma].second ;
@@ -149,7 +151,8 @@ inline NodeMakeAction mk_action( NodeGoal g , bool query ) {
 	}} ;
 	static_assert(chk_enum_tab(Actions)) ;
 	SWEAR(g!=NodeGoal::None) ;
-	return query ? NodeMakeAction::Query : Actions[+g].second ;
+	if (!query) return Actions[+g].second ;
+	return g==NodeGoal::Dsk ? NodeMakeAction::Query : NodeMakeAction::QueryStatus ;
 }
 
 namespace Engine {
@@ -405,6 +408,10 @@ namespace Engine {
 		bool match_ok      (     ) const {                    return match_gen>=Rule::s_match_gen ; }
 		bool has_actual_job(     ) const {                    return actual_job.valid()           ; }
 		bool has_actual_job(Job j) const { SWEAR(j.valid()) ; return actual_job==j                ; }
+		// not_downloaded <=> job hit the cache and file was left absent (sig also matches an empty file dated at the epoch), user may have created file since then
+		// is_missing     <=> not_downloaded or it turned out that file could not be generated as its job was in error
+		bool not_downloaded() const { return sig.sig.no_file()                                                   ; }
+		bool is_missing    () const { return not_downloaded() || ( polluted==Polluted::Job && crc==Crc::None ) ; }
 		//
 		Manual manual        ( FileSig , Accesses=FullAccesses          ) const ;
 		Manual manual_refresh(           Accesses              , Req={} )       ;                                                             // refresh date if file was updated but steady

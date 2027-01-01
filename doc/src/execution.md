@@ -214,7 +214,7 @@ Before, after and sometimes during job execution, a status line is written to th
 | `deps_not_available` | an explanation is provided with the message                                                                                                              |
 | `done`               | job has completed ok, open-lmake can proceed with dependent jobs                                                                                         |
 | `double_start`       | job has started twice (typically slurm may restart a job in some error cases), for information only, this is smoothly handled                            |
-| `hit_done`           | same as `done` but targets were downloaded from cache rather than computed during job execution                                                          |
+| `hit_done`           | same as `done` but results were acquired from cache rather than from job execution                                                                       |
 | `hit_rerun`          | same as `may_rerun` but deps were acquired from cache rather than from job execution                                                                     |
 | `hit_steady`         | same as `hit_done` and all targets have been observed to be identical to the last time job was executed                                                  |
 | `killed`             | job was killed after a ^C                                                                                                                                |

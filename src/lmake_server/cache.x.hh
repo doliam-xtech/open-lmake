@@ -18,6 +18,8 @@ namespace Cache {
 			CacheHitInfo    hit_info         = {} ;
 			Engine::JobInfo job_info         = {} ;   // if hit_info< Miss
 			::string        file_actions_msg = {} ;   // if hit_info<=Hit
+			bool            has_content      = true ; // if hit_info<=Hit, if false <=> only status has been downloaded, no target is on disk
+			AcFd            data_fd          = {} ;   // if hit_info< Miss
 		} ;
 		// statics
 		static void s_config( ::vmap_s<::vmap_ss> const& caches ) ;
@@ -32,12 +34,16 @@ namespace Cache {
 		}
 		// services
 		::vmap_ss descr() const ;
-		DownloadDigest download( Engine::Job , Engine::Rule::RuleMatch const& , bool incremental_ok                         ) ;
+		DownloadDigest download( Engine::Job , Engine::Rule::RuleMatch const& , bool incremental_ok , bool need_content     ) ;
+		void download_seeds    ( Engine::Job                                                                                ) ;
 		void commit            ( Engine::Job , CacheUploadKey , bool was_missing_audit , bool force , Hash::Crc targets_crc ) ;
 		void server_dismiss    ( CacheUploadKey                                                                             ) ;
 		// data
 		::string repo_key ;
 	private :
+		DownloadDigest _lookup ( Engine::Job , ::vmap<Engine::Node,DepDigest> const& , Hash::Crc cmd_crc                        ) ;
+		void           _extract( AcFd&& , Zlvl , ::vmap_s<TargetDigest>&/*inout*/ targets , SyncGuard&/*inout*/ repo_sync_guard ) ;
+		//
 		ClientSockFd              _fd               ;
 		IMsgBuf                   _imsg             ;
 		AcFd                      _dir_fd           ;

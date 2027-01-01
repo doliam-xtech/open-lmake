@@ -203,16 +203,17 @@ namespace Disk {
 		void operator>>(::string&        ) const ;
 		bool operator+ (                 ) const { return +tag() ; }
 		bool operator==(FileSig const& fs) const {
-			if( !exists() && !fs.exists() ) return true          ; // consider Dir and None as identical
+			if( !exists() && !fs.exists() ) return true          ;                 // consider Dir and None as identical
 			else                            return _val==fs._val ;
 		}
 		//
 		// accesses
-		bool    exists() const { return tag()>=FileTag::Target                ; }
-		FileTag tag   () const { return FileTag(_val&lsb_msk(NBits<FileTag>)) ; }
+		bool    exists () const { return tag()>=FileTag::Target                ; }
+		FileTag tag    () const { return FileTag(_val&lsb_msk(NBits<FileTag>)) ; }
+		bool    no_file() const { return exists() && _val==+tag()              ; } // true if sig matches no file (or an empty file dated at the epoch)
 		// data
 	private :
-		uint64_t _val = 0 ;                                        // by default, no file
+		uint64_t _val = 0 ;                                                        // by default, no file
 	} ;
 
 	inline FileSig FileInfo::sig() const { return FileSig(self) ; }
