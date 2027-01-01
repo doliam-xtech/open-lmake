@@ -574,7 +574,7 @@ namespace Engine {
 	static bool _may_need_regenerate( NodeData const& nd , NodeReqInfo& ri , NodeMakeAction make_action ) {
 		/**/                                if (   make_action==NodeMakeAction::Wakeup            ) return false ;                                // do full analysis
 		/**/                                if (   !ri.done(NodeGoal::Status)                     ) return false ;                                // do full analysis
-		JobTgt cjt = nd.conform_job_tgt() ; if (!( +cjt && cjt.produces(nd.idx(),true/*actual*/) )) return false ;                                // no hope to regenerate, proceed normally
+		JobTgt cjt = nd.conform_job_tgt() ; if (!( +cjt && cjt.produces(nd.idx(),Yes/*actual*/) )) return false ;                                 // no hope to regenerate, proceed normally
 		/**/                                if (   +nd.polluted || nd.busy                        ) ri.done_ = ::min(ri.done_,NodeGoal::Status) ; // disk cannot be ok if node is polluted or busy
 		/**/                                if (   ri.done()                                      ) return false ;                                // node is ok
 		Trace trace("_may_need_regenerate",nd.idx(),ri,cjt,nd.polluted,STR(nd.busy),make_action) ;
@@ -691,7 +691,7 @@ namespace Engine {
 							}
 							if (+reason) {
 								if ( jri.done() && !jt.produces(idx()) ) reason = JobReasonTag::None                    ;          // job cannot do much if we know it does not produce us
-							} else if ( !has_actual_job(jt) && jt.produces(idx(),true/*actual*/) ) {                               // ensure we dont let go a node with the wrong job
+							} else if ( !has_actual_job(jt) && jt.produces(idx(),Maybe|jri.done()/*actual*/) ) {                   // dont let go a node with wrong job, run_status is stale if !done
 								if (has_actual_job()                   ) reason = {JobReasonTag::PollutedTarget,+idx()} ;
 								else                                     reason = {JobReasonTag::NoTarget      ,+idx()} ;
 							}
@@ -743,7 +743,8 @@ namespace Engine {
 				JobTgt const& jt = job_tgts[prod_idx] ;
 				// this may occur in case of phony target (or star-target in error which is deemed phony) that is non-existent (but deemed produced)
 				if ( actual_job!=jt && buildable!=Buildable::Codec ) {                                     // codec files may not have actual_job
-					if (!dry_run      ) actual_job = jt ;                                                  // we are actually produced non-existent by our official job
+					bool has_run = jt->run_status==RunStatus::Ok && !req.zombie() ;                        // else job must run as soon as possible to generate us, even if its deps are up-to-date
+					if (!dry_run      ) actual_job = has_run ? Job(jt) : Job() ;                           // we are actually produced non-existent by our official job
 					if (crc!=Crc::None) {
 						if (dry_run) {
 							triggered        = true ;

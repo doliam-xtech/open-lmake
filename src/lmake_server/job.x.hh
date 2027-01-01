@@ -154,7 +154,7 @@ namespace Engine {
 	public :
 		void operator>>(::string&) const ;
 		// services
-		bool produces( Node , bool actual=false ) const ; // if actual, return if node was actually produced, in addition to being officially produced
+		bool produces( Node , Bool3 actual=No ) const ; // if actual, return if node was actually produced, in addition to being officially produced, Maybe means as of last run
 	} ;
 
 	struct JobTgts : JobTgtsBase {
@@ -629,12 +629,12 @@ namespace Engine {
 		return _is_static_phony() && self->sure ;
 	}
 
-	inline bool JobTgt::produces(Node t,bool actual) const {
-		if ( self->missing()                            ) return false                           ; // missing jobs produce nothing
-		if (  actual && self->run_status!=RunStatus::Ok ) return false                           ; // jobs has not run, it has actually produced nothing
-		if ( !actual && self->err()                     ) return true                            ; // jobs in error are deemed to produce all their potential targets
-		if ( !actual && sure()                          ) return true                            ;
-		if ( t->has_actual_job(self)                    ) return t->actual_tflags[Tflag::Target] ;
+	inline bool JobTgt::produces(Node t,Bool3 actual) const {
+		if ( actual!=Maybe && self->missing()                 ) return false                           ; // missing jobs produce nothing
+		if ( actual==Yes   && self->run_status!=RunStatus::Ok ) return false                           ; // jobs has not run, it has actually produced nothing
+		if ( actual==No    && self->err()                     ) return true                            ; // jobs in error are deemed to produce all their potential targets
+		if ( actual==No    && sure()                          ) return true                            ;
+		if ( t->has_actual_job(self)                          ) return t->actual_tflags[Tflag::Target] ;
 		//
 		auto it = ::lower_bound( self->targets() , t ) ;
 		return it!=self->targets().end() && *it==t && it->tflags[Tflag::Target] ;
